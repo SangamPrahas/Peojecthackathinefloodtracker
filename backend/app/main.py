@@ -2,10 +2,13 @@ import os, re, asyncio, hashlib, pathlib, random
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Literal
-from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, WebSocket, WebSocketDisconnect, Query
+from fastapi import Body, FastAPI, Depends, HTTPException, UploadFile, File, WebSocket, WebSocketDisconnect, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import update, delete
-from . import models as m, rules, agents as ag
+from . import models as m, rules, agents as ag, chatbot, weather
 from .core import (COMMAND, require, current_user, create_user, check_pw, make_token, decode, limit, audit,
                    verify_chain, notify, notify_command, publish, visible, haversine, EVENTS)
 from .db import engine, get_db, SessionLocal
@@ -28,7 +31,17 @@ async def lifespan(app):
     yield
 
 
+DEFAULT_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173,http://localhost:8000,http://127.0.0.1:8000"
+CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", DEFAULT_ORIGINS).split(",") if o.strip()]
+
 app = FastAPI(title="ReliefMesh AI", version="0.1.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 def get_or_404(db, model, id_):
@@ -69,7 +82,7 @@ def tokens(u):
 def register(b: Reg, db=Depends(get_db)):
     if db.query(m.User).filter_by(email=b.email.lower()).first():
         raise HTTPException(409, "Email already registered")
-    u = create_user(db, b.email, b.password, b.name, "citizen", phone=b.phone, lang=b.lang)  # public = citizen only
+    u = create_user(db, b.email, b.password, b.name, "user", phone=b.phone, lang=b.lang)  # public = user only
     audit(db, u, "user.register", "user", u.id)
     db.commit()
     return tokens(u)
@@ -101,9 +114,27 @@ def admin_create_user(b: AdminUser, db=Depends(get_db), a=Depends(require("admin
     return {"id": u.id, "role": u.role}
 
 
+@app.get("/admin/users")
+def admin_list_users(db=Depends(get_db), a=Depends(require(*COMMAND))):
+    return [
+        {
+            "id": u.id,
+            "email": u.email,
+            "name": u.name,
+            "role": u.role,
+            "org": u.org,
+            "lang": u.lang,
+            "available": u.available,
+            "active": u.active,
+            "is_simulated": u.is_simulated,
+        }
+        for u in db.query(m.User).order_by(m.User.id.asc())
+    ]
+
+
 @app.get("/me")
 def me(u=Depends(current_user)):
-    return {"id": u.id, "name": u.name, "role": u.role, "lang": u.lang}
+    return {"id": u.id, "name": u.name, "email": u.email, "role": u.role, "lang": u.lang, "org": u.org}
 
 
 # ================= SOS =================
@@ -124,7 +155,7 @@ def sos_dict(s):
 
 
 @app.post("/sos", status_code=201, dependencies=[Depends(limit(30))])
-def create_sos(b: SosIn, db=Depends(get_db), u=Depends(require("citizen", "volunteer"))):
+def create_sos(b: SosIn, db=Depends(get_db), u=Depends(require("user", "admin"))):
     s = m.Sos(user_id=u.id, **b.model_dump())
     db.add(s)
     db.flush()
@@ -138,13 +169,33 @@ def create_sos(b: SosIn, db=Depends(get_db), u=Depends(require("citizen", "volun
 
 @app.get("/sos/mine")
 def my_sos(db=Depends(get_db), u=Depends(current_user)):
-    return [sos_dict(s) for s in db.query(m.Sos).filter_by(user_id=u.id).order_by(m.Sos.id.desc())]
+    rows = db.query(m.Sos).filter_by(user_id=u.id).order_by(m.Sos.id.desc()).all()
+    out = []
+    for s in rows:
+        d = sos_dict(s)
+        allocs = db.query(m.Allocation).filter_by(sos_id=s.id).all()
+        mis = []
+        for a in allocs:
+            inv = db.get(m.Inventory, a.inventory_id)
+            for mi in db.query(m.Mission).filter_by(allocation_id=a.id).all():
+                mis.append({
+                    "mission_id": mi.id,
+                    "status": mi.status,
+                    "category": a.category,
+                    "quantity": a.quantity,
+                    "unit": inv.unit if inv else "",
+                    "eta_min": mi.eta_min,
+                    "distance_km": mi.distance_km,
+                })
+        d["missions"] = mis
+        out.append(d)
+    return out
 
 
 @app.get("/sos")
 def list_sos(status: Optional[str] = None, category: Optional[str] = None, min_priority: float = 0,
              mode: Literal["live", "simulation"] = "live", db=Depends(get_db),
-             u=Depends(require(*COMMAND, "ngo_operator", "hospital_operator"))):
+             u=Depends(require(*COMMAND))):
     q = db.query(m.Sos).filter(m.Sos.is_simulated == (mode == "simulation"))
     if status:
         q = q.filter(m.Sos.status == status)
@@ -152,6 +203,57 @@ def list_sos(status: Optional[str] = None, category: Optional[str] = None, min_p
         q = q.filter(m.Sos.category == category)
     rows = [s for s in q.order_by(m.Sos.id.desc()) if (s.priority_score or 0) >= min_priority]
     return {"mode": mode, "count": len(rows), "items": [sos_dict(s) for s in rows]}
+
+
+@app.get("/sos/{sid}")
+def get_sos(sid: int, db=Depends(get_db), u=Depends(current_user)):
+    s = get_or_404(db, m.Sos, sid)
+    if s.user_id != u.id and u.role not in COMMAND:
+        raise HTTPException(403, "Not permitted")
+    d = sos_dict(s)
+    d["source"] = "simulated" if s.is_simulated else "user_reported"
+    d["photos"] = [
+        {"id": p.id, "content_type": p.content_type, "sha256": p.sha256, "created_at": p.created_at}
+        for p in db.query(m.SosPhoto).filter_by(sos_id=s.id).all()
+    ]
+    return d
+
+
+@app.post("/sos/{sid}/photo", status_code=201)
+def upload_sos_photo(sid: int, file: UploadFile = File(...), db=Depends(get_db), u=Depends(current_user)):
+    s = get_or_404(db, m.Sos, sid)
+    if s.user_id != u.id and u.role not in COMMAND:
+        raise HTTPException(403, "Not your SOS request")
+    data = file.file.read(2_000_001)
+    if len(data) > 2_000_000:
+        raise HTTPException(413, "File over 2 MB")
+    sig = MAGIC.get(file.content_type)
+    if not sig or data[sig[1]:sig[1] + len(sig[0])] != sig[0]:
+        raise HTTPException(415, "Only PNG/JPEG/WebP images whose content matches their type are accepted")
+    h = hashlib.sha256(data).hexdigest()
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    path = UPLOAD_DIR / f"sos_{h}.{file.content_type.split('/')[1]}"
+    path.write_bytes(data)
+    p = m.SosPhoto(sos_id=sid, sha256=h, path=str(path), content_type=file.content_type, uploaded_by=u.id)
+    db.add(p)
+    db.flush()
+    audit(db, u, "sos.photo", "sos", sid, sha256=h)
+    db.commit()
+    return {"id": p.id, "sha256": h}
+
+
+@app.get("/sos/{sid}/photo/{pid}")
+def get_sos_photo(sid: int, pid: int, db=Depends(get_db), u=Depends(current_user)):
+    s = get_or_404(db, m.Sos, sid)
+    if s.user_id != u.id and u.role not in COMMAND:
+        raise HTTPException(403, "Not permitted")
+    p = get_or_404(db, m.SosPhoto, pid)
+    if p.sos_id != sid:
+        raise HTTPException(404, "Photo not on this SOS")
+    fp = pathlib.Path(p.path)
+    if not fp.exists():
+        raise HTTPException(404, "Photo missing on disk")
+    return FileResponse(fp, media_type=p.content_type)
 
 
 @app.post("/sos/{sid}/cancel")
@@ -212,7 +314,7 @@ class InvIn(BaseModel):
     lon: float = Field(ge=-180, le=180)
 
 
-INV_ROLES = ("warehouse_manager", "ngo_operator", "hospital_operator", *COMMAND)
+INV_ROLES = ("user", "admin")
 
 
 def inv_dict(i):
@@ -243,10 +345,69 @@ def list_inventory(category: Optional[str] = None, q: Optional[str] = None, mine
     qs = db.query(m.Inventory).filter(m.Inventory.is_simulated == (mode == "simulation"))
     if category:
         qs = qs.filter(m.Inventory.category == category)
-    if mine or u.role == "warehouse_manager":
+    if mine or u.role not in COMMAND:
         qs = qs.filter(m.Inventory.owner_id == u.id)
     rows = [i for i in qs if not q or q.lower() in (i.name + i.facility).lower()]
     return [inv_dict(i) for i in rows]
+
+
+class InvPatch(BaseModel):
+    facility: Optional[str] = Field(None, min_length=1, max_length=120)
+    name: Optional[str] = Field(None, min_length=1, max_length=120)
+    quantity: Optional[int] = Field(None, ge=0)
+    lat: Optional[float] = Field(None, ge=-90, le=90)
+    lon: Optional[float] = Field(None, ge=-180, le=180)
+
+
+@app.patch("/inventory/{iid}")
+def edit_inventory(iid: int, b: InvPatch, db=Depends(get_db), u=Depends(require(*INV_ROLES))):
+    i = get_or_404(db, m.Inventory, iid)
+    own_or_cmd(i, u)
+    if b.quantity is not None and b.quantity < i.reserved:
+        raise HTTPException(409, "Quantity cannot be below reserved amount")
+    if b.facility is not None:
+        i.facility = b.facility
+    if b.name is not None:
+        i.name = b.name
+    if b.lat is not None:
+        i.lat = b.lat
+    if b.lon is not None:
+        i.lon = b.lon
+    if b.quantity is not None and b.quantity != i.quantity:
+        delta = b.quantity - i.quantity
+        i.quantity = b.quantity
+        db.add(m.StockMove(inventory_id=iid, delta=delta, reason="edited listing", user_id=u.id))
+    audit(db, u, "inventory.edit", "inventory", iid)
+    db.commit()
+    return inv_dict(i)
+
+
+@app.delete("/inventory/{iid}")
+def delete_inventory(iid: int, db=Depends(get_db), u=Depends(require(*INV_ROLES))):
+    i = get_or_404(db, m.Inventory, iid)
+    own_or_cmd(i, u)
+    if i.reserved > 0:
+        raise HTTPException(409, "Cannot remove supply with active reservations")
+    if db.query(m.Allocation).filter_by(inventory_id=iid).first():
+        raise HTTPException(409, "Cannot remove supply referenced by allocations")
+    db.execute(delete(m.StockMove).where(m.StockMove.inventory_id == iid))
+    db.delete(i)
+    audit(db, u, "inventory.delete", "inventory", iid)
+    db.commit()
+    return {"deleted": True}
+
+
+@app.post("/inventory/{iid}/reject")
+def reject_inventory(iid: int, db=Depends(get_db), u=Depends(require(*COMMAND))):
+    i = get_or_404(db, m.Inventory, iid)
+    if i.reserved > 0:
+        raise HTTPException(409, "Cannot reject supply with active reservations")
+    i.verified = False
+    if i.owner_id:
+        notify(db, i.owner_id, "supply_rejected", f"Your supply '{i.name}' was not approved.", "en")
+    audit(db, u, "inventory.reject", "inventory", iid)
+    db.commit()
+    return inv_dict(i)
 
 
 class Delta(BaseModel):
@@ -290,7 +451,7 @@ def verify_inventory(iid: int, db=Depends(get_db), u=Depends(require(*COMMAND)))
 
 @app.get("/inventory/nearest/search")
 def nearest(category: str, lat: float, lon: float, limit_: int = Query(5, alias="limit"), db=Depends(get_db),
-            u=Depends(require(*INV_ROLES, "responder", "driver"))):
+            u=Depends(require(*INV_ROLES))):
     return ag.t_search_inventory(db, category, lat, lon, False, limit_)
 
 
@@ -304,7 +465,7 @@ class VehIn(BaseModel):
 
 
 @app.post("/vehicles", status_code=201)
-def add_vehicle(b: VehIn, db=Depends(get_db), u=Depends(require(*COMMAND, "ngo_operator"))):
+def add_vehicle(b: VehIn, db=Depends(get_db), u=Depends(require(*COMMAND))):
     if db.query(m.Vehicle).filter_by(plate=b.plate).first():
         raise HTTPException(409, "Plate already registered")
     v = m.Vehicle(**b.model_dump())
@@ -316,7 +477,7 @@ def add_vehicle(b: VehIn, db=Depends(get_db), u=Depends(require(*COMMAND, "ngo_o
 
 
 @app.get("/vehicles")
-def vehicles(mode: Literal["live", "simulation"] = "live", db=Depends(get_db), u=Depends(require(*COMMAND, "ngo_operator"))):
+def vehicles(mode: Literal["live", "simulation"] = "live", db=Depends(get_db), u=Depends(require(*COMMAND))):
     return [{c.name: getattr(v, c.name) for c in v.__table__.columns}
             for v in db.query(m.Vehicle).filter(m.Vehicle.is_simulated == (mode == "simulation"))]
 
@@ -338,15 +499,35 @@ def add_closure(b: ClosureIn, db=Depends(get_db), u=Depends(require(*COMMAND))):
     return {"id": c.id}
 
 
+@app.get("/closures")
+def list_closures(mode: Literal["live", "simulation"] = "live", db=Depends(get_db),
+                  u=Depends(require("user", "admin"))):
+    return [{c.name: getattr(cl, c.name) for c in cl.__table__.columns}
+            for cl in db.query(m.Closure).filter(m.Closure.is_simulated == (mode == "simulation"))]
+
+
 # ================= ALLOCATIONS =================
-def alloc_dict(a):
-    return {c.name: getattr(a, c.name) for c in a.__table__.columns}
+def alloc_dict(a, db=None):
+    d = {c.name: getattr(a, c.name) for c in a.__table__.columns}
+    if db is not None:
+        s = db.get(m.Sos, a.sos_id)
+        inv = db.get(m.Inventory, a.inventory_id)
+        d["sos"] = {"id": s.id, "category": s.category, "people": s.people, "priority_label": s.priority_label,
+                    "lat": s.lat, "lon": s.lon, "is_simulated": s.is_simulated} if s else None
+        d["inventory"] = {"id": inv.id, "facility": inv.facility, "name": inv.name, "unit": inv.unit,
+                          "available": inv.quantity - inv.reserved, "lat": inv.lat, "lon": inv.lon} if inv else None
+    return d
 
 
 @app.get("/allocations")
-def allocations(status: Optional[str] = None, db=Depends(get_db), u=Depends(require(*COMMAND))):
-    q = db.query(m.Allocation)
-    return [alloc_dict(a) for a in (q.filter_by(status=status) if status else q).order_by(m.Allocation.id.desc())]
+def allocations(status: Optional[str] = None, mode: Literal["live", "simulation"] = "live",
+                db=Depends(get_db), u=Depends(require(*COMMAND))):
+    q = db.query(m.Allocation).join(m.Sos, m.Sos.id == m.Allocation.sos_id).filter(
+        m.Sos.is_simulated == (mode == "simulation")
+    )
+    if status:
+        q = q.filter(m.Allocation.status == status)
+    return [alloc_dict(a, db) for a in q.order_by(m.Allocation.id.desc())]
 
 
 def release(db, a):
@@ -381,21 +562,49 @@ def reject(aid: int, db=Depends(get_db), u=Depends(require(*COMMAND))):
     return alloc_dict(a)
 
 
+class DispatchIn(BaseModel):
+    responder_id: Optional[int] = None
+    vehicle_id: Optional[int] = None
+
+
+@app.get("/allocations/{aid}/suggest")
+def suggest_dispatch(aid: int, db=Depends(get_db), u=Depends(require(*COMMAND))):
+    a = get_or_404(db, m.Allocation, aid)
+    s, inv, o = db.get(m.Sos, a.sos_id), db.get(m.Inventory, a.inventory_id), ag.Orchestrator(db)
+    fleet = o.step(ag.FleetCoordination(), {"sos": s, "inventory": inv, "allocation": a}, f"suggest #{a.id}")
+    sim = bool(s and s.is_simulated)
+    vs = db.query(m.Vehicle).filter(m.Vehicle.available == True, m.Vehicle.is_simulated == sim).all()  # noqa: E712
+    rs = db.query(m.User).filter(m.User.role == "user", m.User.available == True, m.User.active == True, m.User.is_simulated == sim).all()  # noqa: E712
+    return {
+        "suggested_vehicle_id": fleet.output.get("vehicle_id"),
+        "suggested_responder_id": fleet.output.get("responder_id"),
+        "warnings": fleet.warnings,
+        "vehicles": [{"id": v.id, "plate": v.plate, "category": v.category, "capacity": v.capacity} for v in vs],
+        "users": [{"id": r.id, "name": r.name, "email": r.email} for r in rs],
+    }
+
+
 @app.post("/allocations/{aid}/dispatch", status_code=201)
-def dispatch(aid: int, db=Depends(get_db), u=Depends(require(*COMMAND))):
+def dispatch(aid: int, b: Optional[DispatchIn] = Body(default=None), db=Depends(get_db), u=Depends(require(*COMMAND))):
     a = get_or_404(db, m.Allocation, aid)
     if a.status != "APPROVED":
         raise HTTPException(409, "Only APPROVED allocations can be dispatched")
     s, inv, o = db.get(m.Sos, a.sos_id), db.get(m.Inventory, a.inventory_id), ag.Orchestrator(db)
     ctx = {"sos": s, "inventory": inv, "allocation": a}
     fleet = o.step(ag.FleetCoordination(), ctx, f"allocation #{a.id}")
-    if fleet.status != "SUCCESS" or not fleet.output.get("vehicle_id") or not fleet.output.get("responder_id"):
+    veh_id = (b.vehicle_id if b and b.vehicle_id else None) or fleet.output.get("vehicle_id")
+    resp_id = (b.responder_id if b and b.responder_id else None) or fleet.output.get("responder_id")
+    if not veh_id or not resp_id:
         db.commit()
-        raise HTTPException(409, {"error": "No available vehicle/responder", "agent": fleet.model_dump(mode="json")})
-    veh = db.get(m.Vehicle, fleet.output["vehicle_id"])
+        raise HTTPException(409, {"error": "No available vehicle/delivery user", "agent": fleet.model_dump(mode="json")})
+    veh = db.get(m.Vehicle, veh_id)
+    resp = db.get(m.User, resp_id)
+    if not veh or not veh.available or not resp or not resp.active or not resp.available:
+        db.commit()
+        raise HTTPException(409, "Selected vehicle or user is unavailable")
     ctx["vehicle"] = veh
     route = o.step(ag.RouteIntelligence(), ctx, f"route for allocation #{a.id}")
-    mi = m.Mission(allocation_id=a.id, vehicle_id=veh.id, responder_id=fleet.output["responder_id"], status="CREATED",
+    mi = m.Mission(allocation_id=a.id, vehicle_id=veh.id, responder_id=resp.id, status="CREATED",
                    route=route.output, eta_min=route.output.get("eta_min"), distance_km=route.output.get("distance_km"))
     db.add(mi)
     db.flush()
@@ -403,7 +612,6 @@ def dispatch(aid: int, db=Depends(get_db), u=Depends(require(*COMMAND))):
         mi.status = st
         audit(db, u, f"mission.{st.lower()}", "mission", mi.id)
     veh.available = False
-    resp = db.get(m.User, mi.responder_id)
     resp.available = False
     a.status, s.status = "DISPATCHED", "ASSIGNED"
     notify(db, resp.id, "mission", ag.render("mission", resp.lang, id=mi.id), resp.lang)
@@ -417,18 +625,82 @@ def dispatch(aid: int, db=Depends(get_db), u=Depends(require(*COMMAND))):
 
 
 # ================= MISSIONS =================
-def mission_dict(mi):
-    return {c.name: getattr(mi, c.name) for c in mi.__table__.columns}
+def mission_dict(mi, db=None):
+    d = {c.name: getattr(mi, c.name) for c in mi.__table__.columns}
+    if db is not None:
+        a = db.get(m.Allocation, mi.allocation_id)
+        s = db.get(m.Sos, a.sos_id) if a else None
+        inv = db.get(m.Inventory, a.inventory_id) if a else None
+        veh = db.get(m.Vehicle, mi.vehicle_id)
+        resp = db.get(m.User, mi.responder_id)
+        ev_rows = db.query(m.Evidence).filter_by(mission_id=mi.id).all()
+        d.update({
+            "category": a.category if a else None,
+            "quantity": a.quantity if a else None,
+            "unit": inv.unit if inv else None,
+            "vehicle_plate": veh.plate if veh else None,
+            "vehicle_category": veh.category if veh else None,
+            "responder_name": resp.name if resp else None,
+            "is_simulated": s.is_simulated if s else False,
+            "pickup": {"facility": inv.facility, "lat": inv.lat, "lon": inv.lon} if inv else None,
+            "sos": {"id": s.id, "category": s.category, "description": s.description, "lat": s.lat, "lon": s.lon,
+                    "people": s.people, "priority_label": s.priority_label} if s else None,
+            "evidence": [{"id": e.id, "content_type": e.content_type, "sha256": e.sha256, "created_at": e.created_at}
+                         for e in ev_rows],
+        })
+    return d
 
 
 @app.get("/missions")
-def missions(db=Depends(get_db), u=Depends(current_user)):
-    q = db.query(m.Mission)
-    if u.role not in COMMAND:
-        if u.role not in ("responder", "driver"):
-            raise HTTPException(403, "Not permitted")
-        q = q.filter_by(responder_id=u.id)
-    return [mission_dict(x) for x in q.order_by(m.Mission.id.desc())]
+def missions(mode: Literal["live", "simulation"] = "live", db=Depends(get_db), u=Depends(current_user)):
+    q = db.query(m.Mission).join(m.Allocation, m.Allocation.id == m.Mission.allocation_id).join(
+        m.Sos, m.Sos.id == m.Allocation.sos_id
+    )
+    if u.role in COMMAND:
+        q = q.filter(m.Sos.is_simulated == (mode == "simulation"))
+    else:
+        q = q.filter(m.Mission.responder_id == u.id)
+    return [mission_dict(x, db) for x in q.order_by(m.Mission.id.desc())]
+
+
+@app.get("/missions/{mid}")
+def get_mission(mid: int, db=Depends(get_db), u=Depends(current_user)):
+    mi = get_or_404(db, m.Mission, mid)
+    if u.role not in COMMAND and mi.responder_id != u.id:
+        raise HTTPException(403, "Not permitted")
+    return mission_dict(mi, db)
+
+
+class MsgIn(BaseModel):
+    body: str = Field(min_length=1, max_length=1000)
+
+
+@app.get("/missions/{mid}/messages")
+def list_mission_messages(mid: int, db=Depends(get_db), u=Depends(current_user)):
+    mi = get_or_404(db, m.Mission, mid)
+    if u.role not in COMMAND and mi.responder_id != u.id:
+        raise HTTPException(403, "Not permitted")
+    rows = db.query(m.MissionMessage).filter_by(mission_id=mid).order_by(m.MissionMessage.id.asc()).all()
+    return [
+        {"id": r.id, "mission_id": r.mission_id, "user_id": r.user_id, "sender_name": r.sender_name,
+         "sender_role": r.sender_role, "body": r.body, "created_at": r.created_at}
+        for r in rows
+    ]
+
+
+@app.post("/missions/{mid}/messages", status_code=201)
+def post_mission_message(mid: int, b: MsgIn, db=Depends(get_db), u=Depends(current_user)):
+    mi = get_or_404(db, m.Mission, mid)
+    if u.role not in COMMAND and mi.responder_id != u.id:
+        raise HTTPException(403, "Not permitted")
+    msg = m.MissionMessage(mission_id=mid, user_id=u.id, sender_name=u.name, sender_role=u.role, body=b.body.strip())
+    db.add(msg)
+    db.flush()
+    audit(db, u, "mission.message", "mission", mid)
+    db.commit()
+    publish("mission.message", {"mission_id": mid, "sender": u.name}, audience="command")
+    return {"id": msg.id, "mission_id": mid, "sender_name": msg.sender_name, "sender_role": msg.sender_role,
+            "body": msg.body, "created_at": msg.created_at}
 
 
 class Transition(BaseModel):
@@ -477,7 +749,7 @@ MAGIC = {"image/png": (b"\x89PNG\r\n\x1a\n", 0), "image/jpeg": (b"\xff\xd8\xff",
 
 
 @app.post("/missions/{mid}/evidence", status_code=201)
-def evidence(mid: int, file: UploadFile = File(...), db=Depends(get_db), u=Depends(require("responder", "driver"))):
+def evidence(mid: int, file: UploadFile = File(...), db=Depends(get_db), u=Depends(require("user", "admin"))):
     mi = get_or_404(db, m.Mission, mid)
     if mi.responder_id != u.id or mi.status != "ARRIVED":
         raise HTTPException(409, "Evidence can be attached by the assigned responder after ARRIVED")
@@ -499,6 +771,27 @@ def evidence(mid: int, file: UploadFile = File(...), db=Depends(get_db), u=Depen
     return {"id": e.id, "sha256": h}
 
 
+@app.get("/missions/{mid}/evidence")
+def list_evidence(mid: int, db=Depends(get_db), u=Depends(current_user)):
+    mi = get_or_404(db, m.Mission, mid)
+    if u.role not in COMMAND and mi.responder_id != u.id:
+        raise HTTPException(403, "Not permitted")
+    return [{"id": e.id, "content_type": e.content_type, "sha256": e.sha256, "created_at": e.created_at}
+            for e in db.query(m.Evidence).filter_by(mission_id=mid).order_by(m.Evidence.id.desc())]
+
+
+@app.get("/evidence/{eid}/file")
+def get_evidence_file(eid: int, db=Depends(get_db), u=Depends(current_user)):
+    e = get_or_404(db, m.Evidence, eid)
+    mi = get_or_404(db, m.Mission, e.mission_id)
+    if u.role not in COMMAND and mi.responder_id != u.id:
+        raise HTTPException(403, "Not permitted")
+    p = pathlib.Path(e.path)
+    if not p.exists():
+        raise HTTPException(404, "Evidence file missing on disk")
+    return FileResponse(p, media_type=e.content_type)
+
+
 class VerifyIn(BaseModel):
     quantity_delivered: int = Field(ge=0)
     note: Optional[str] = Field(None, max_length=300)
@@ -509,7 +802,7 @@ def verify(mid: int, b: VerifyIn, db=Depends(get_db), u=Depends(current_user)):
     mi = get_or_404(db, m.Mission, mid)
     a = db.get(m.Allocation, mi.allocation_id)
     s = db.get(m.Sos, a.sos_id)
-    recipient = u.role == "citizen" and s.user_id == u.id
+    recipient = u.role == "user" and s.user_id == u.id
     if not (recipient or u.role in COMMAND):
         raise HTTPException(403, "Only the recipient or an authorised operator can verify delivery")
     r = ag.Orchestrator(db).step(ag.VerificationAudit(), {"mission": mi, "allocation": a, "quantity": b.quantity_delivered},
@@ -583,7 +876,7 @@ def my_mission(db, mid, u):
 
 
 @app.post("/guardian/consent")
-def consent(b: ConsentIn, db=Depends(get_db), u=Depends(require("responder", "driver"))):
+def consent(b: ConsentIn, db=Depends(get_db), u=Depends(require("user", "admin"))):
     my_mission(db, b.mission_id, u)
     db.query(m.Consent).filter_by(user_id=u.id, mission_id=b.mission_id, active=True).update({"active": False})
     if b.granted:
@@ -594,7 +887,7 @@ def consent(b: ConsentIn, db=Depends(get_db), u=Depends(require("responder", "dr
 
 
 @app.post("/guardian/location", status_code=201)
-def location(b: LocIn, db=Depends(get_db), u=Depends(require("responder", "driver"))):
+def location(b: LocIn, db=Depends(get_db), u=Depends(require("user", "admin"))):
     mi = my_mission(db, b.mission_id, u)
     if mi.status not in ACTIVE or not db.query(m.Consent).filter_by(user_id=u.id, mission_id=mi.id, active=True).first():
         raise HTTPException(403, "Location sharing needs your active consent on an active mission")
@@ -606,7 +899,7 @@ def location(b: LocIn, db=Depends(get_db), u=Depends(require("responder", "drive
 
 
 @app.post("/guardian/checkin", status_code=201)
-def checkin(body: dict, db=Depends(get_db), u=Depends(require("responder", "driver"))):
+def checkin(body: dict, db=Depends(get_db), u=Depends(require("user", "admin"))):
     mi = my_mission(db, int(body.get("mission_id", 0)), u)
     st = body.get("status", "OK")
     if st not in ("OK", "HELP") or mi.status not in ACTIVE:
@@ -620,7 +913,7 @@ def checkin(body: dict, db=Depends(get_db), u=Depends(require("responder", "driv
 
 
 @app.post("/guardian/sos", status_code=201)
-def responder_sos(body: dict, db=Depends(get_db), u=Depends(require("responder", "driver"))):
+def responder_sos(body: dict, db=Depends(get_db), u=Depends(require("user", "admin"))):
     mi = my_mission(db, int(body.get("mission_id", 0)), u)
     cmd(db, "responder_sos", f"EMERGENCY SOS from {u.name} on mission #{mi.id}")
     audit(db, u, "responder.sos", "mission", mi.id)
@@ -651,7 +944,9 @@ def guardian_view(db=Depends(get_db), u=Depends(require(*COMMAND))):
 
 
 @app.post("/guardian/scan")
-def scan(checkin_minutes: float = int(os.getenv("CHECKIN_MINUTES", "30")), db=Depends(get_db), u=Depends(require(*COMMAND))):
+def scan(checkin_minutes: float = int(os.getenv("CHECKIN_MINUTES", "30")),
+         connectivity_minutes: float = 15.0,
+         db=Depends(get_db), u=Depends(require(*COMMAND))):
     """Raises verification alerts. A missed check-in or GPS gap is NOT evidence of injury."""
     now_ = datetime.now(timezone.utc)
     alerts = []
@@ -666,8 +961,226 @@ def scan(checkin_minutes: float = int(os.getenv("CHECKIN_MINUTES", "30")), db=De
                                                    m.Notification.created_at > now_ - timedelta(minutes=max(checkin_minutes, 1))).first():
                 cmd(db, "missed_checkin", f"{tag}. Contact the responder to verify status; this does not indicate injury.")
             alerts.append({"mission_id": mi.id, "type": "missed_checkin"})
+
+        cons = db.query(m.Consent).filter_by(mission_id=mi.id, active=True).first()
+        if cons:
+            loc = db.query(m.Location).filter_by(mission_id=mi.id, user_id=cons.user_id).order_by(m.Location.id.desc()).first()
+            loc_ref = (loc.created_at if loc else cons.created_at)
+            loc_ref = loc_ref if loc_ref.tzinfo else loc_ref.replace(tzinfo=timezone.utc)
+            if (now_ - loc_ref).total_seconds() > connectivity_minutes * 60:
+                ctag = f"Connectivity gap on mission #{mi.id}"
+                if not db.query(m.Notification).filter(m.Notification.kind == "connectivity_loss",
+                                                       m.Notification.body.like(ctag + "%"),
+                                                       m.Notification.created_at > now_ - timedelta(minutes=max(connectivity_minutes, 1))).first():
+                    cmd(db, "connectivity_loss", f"{ctag}. GPS ping overdue; this indicates signal loss only, not injury.")
+                alerts.append({"mission_id": mi.id, "type": "connectivity_loss"})
     db.commit()
     return {"alerts": alerts}
+
+
+# ================= MAP LAYERS / HAZARDS / WEATHER / RESPONDER PROFILES =================
+@app.get("/map/layers")
+def map_layers(mode: Literal["live", "simulation"] = "live", db=Depends(get_db), u=Depends(current_user)):
+    sim = mode == "simulation"
+    is_cmd = u.role in COMMAND
+    is_ops = is_cmd
+
+    sos_q = db.query(m.Sos).filter(m.Sos.is_simulated == sim)
+    if not is_ops:
+        sos_q = sos_q.filter(m.Sos.user_id == u.id)
+    sos_items = [
+        {
+            **sos_dict(s),
+            "source": "simulated" if s.is_simulated else "user_reported",
+            "last_updated": s.updated_at or s.created_at,
+        }
+        for s in sos_q.order_by(m.Sos.id.desc())
+    ]
+
+    inv_q = db.query(m.Inventory).filter(m.Inventory.is_simulated == sim)
+    if not is_ops:
+        inv_q = inv_q.filter(m.Inventory.verified == True)  # noqa: E712
+    inv_items = [
+        {
+            **inv_dict(i),
+            "source": "simulated" if i.is_simulated else ("verified" if i.verified else "user_reported"),
+            "last_updated": i.updated_at or i.created_at,
+        }
+        for i in inv_q
+    ]
+
+    veh_items = []
+    if is_ops:
+        veh_items = [
+            {
+                "id": v.id, "plate": v.plate, "category": v.category, "capacity": v.capacity,
+                "lat": v.lat, "lon": v.lon, "available": v.available, "is_simulated": v.is_simulated,
+                "source": "simulated" if v.is_simulated else "verified",
+                "last_updated": v.updated_at or v.created_at,
+            }
+            for v in db.query(m.Vehicle).filter(m.Vehicle.is_simulated == sim)
+        ]
+
+    closures = [
+        {
+            "id": c.id, "name": c.name, "lat": c.lat, "lon": c.lon, "radius_km": c.radius_km,
+            "verified": c.verified, "is_simulated": c.is_simulated,
+            "source": "simulated" if c.is_simulated else ("verified" if c.verified else "user_reported"),
+            "last_updated": c.updated_at or c.created_at,
+        }
+        for c in db.query(m.Closure).filter(m.Closure.is_simulated == sim)
+    ]
+
+    hazards = [
+        {
+            "id": h.id, "name": h.name, "kind": h.kind, "polygon": h.polygon, "note": h.note,
+            "is_simulated": h.is_simulated,
+            "source": "simulated" if h.is_simulated else "manual",
+            "last_updated": h.updated_at or h.created_at,
+        }
+        for h in db.query(m.HazardZone).filter(m.HazardZone.is_simulated == sim)
+    ]
+
+    responders = guardian_view(db, u) if is_cmd else []
+    for r in responders:
+        r["source"] = "simulated" if r.get("freshness") == "SIMULATED" else "verified"
+        r["last_updated"] = datetime.now(timezone.utc).isoformat()
+
+    return {
+        "mode": mode,
+        "sos": sos_items,
+        "inventory": inv_items,
+        "vehicles": veh_items,
+        "closures": closures,
+        "hazards": hazards,
+        "responders": responders,
+    }
+
+
+class HazardIn(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    kind: Literal["flood", "fire", "landslide", "blocked", "other"] = "flood"
+    polygon: list[list[float]] = Field(min_length=3)
+    note: Optional[str] = Field(None, max_length=300)
+
+
+@app.get("/hazards")
+def list_hazards(mode: Literal["live", "simulation"] = "live", db=Depends(get_db), u=Depends(current_user)):
+    return [
+        {"id": h.id, "name": h.name, "kind": h.kind, "polygon": h.polygon, "note": h.note,
+         "source": "simulated" if h.is_simulated else "manual", "last_updated": h.updated_at or h.created_at}
+        for h in db.query(m.HazardZone).filter(m.HazardZone.is_simulated == (mode == "simulation"))
+    ]
+
+
+@app.post("/hazards", status_code=201)
+def create_hazard(b: HazardIn, db=Depends(get_db), u=Depends(require(*COMMAND))):
+    h = m.HazardZone(name=b.name, kind=b.kind, polygon=b.polygon, note=b.note, created_by=u.id)
+    db.add(h)
+    db.flush()
+    audit(db, u, "hazard.create", "hazard", h.id, kind=b.kind)
+    db.commit()
+    return {"id": h.id, "source": "manual"}
+
+
+@app.get("/weather")
+def weather_status(lat: float = 17.385, lon: float = 78.4867, u=Depends(current_user)):
+    return weather.get_weather(lat, lon)
+
+
+class ProfileIn(BaseModel):
+    skills: list[str] = Field(default_factory=list)
+    org: Optional[str] = Field(None, max_length=120)
+
+
+@app.get("/responders/me/profile")
+def my_responder_profile(db=Depends(get_db), u=Depends(require("user", "admin"))):
+    prof = db.query(m.ResponderProfile).filter_by(user_id=u.id).first()
+    return {
+        "user_id": u.id,
+        "name": u.name,
+        "role": u.role,
+        "skills": prof.skills if prof else [],
+        "org": (prof.org if prof else u.org),
+        "verified": prof.verified if prof else False,
+    }
+
+
+@app.put("/responders/me/profile")
+def update_responder_profile(b: ProfileIn, db=Depends(get_db), u=Depends(require("user", "admin"))):
+    prof = db.query(m.ResponderProfile).filter_by(user_id=u.id).first()
+    if not prof:
+        prof = m.ResponderProfile(user_id=u.id, skills=b.skills, org=b.org or u.org, verified=False)
+        db.add(prof)
+    else:
+        prof.skills = b.skills
+        prof.org = b.org
+    audit(db, u, "responder.profile_update", "user", u.id)
+    db.commit()
+    return {"user_id": u.id, "skills": prof.skills, "org": prof.org, "verified": prof.verified}
+
+
+@app.get("/responders")
+def list_responders(db=Depends(get_db), u=Depends(require(*COMMAND))):
+    users = db.query(m.User).filter(m.User.role == "user", m.User.is_simulated == False).all()  # noqa: E712
+    profs = {p.user_id: p for p in db.query(m.ResponderProfile).all()}
+    return [
+        {
+            "user_id": r.id, "name": r.name, "role": r.role, "available": r.available,
+            "skills": profs[r.id].skills if r.id in profs else [],
+            "org": (profs[r.id].org if r.id in profs else r.org),
+            "verified": profs[r.id].verified if r.id in profs else False,
+        }
+        for r in users
+    ]
+
+
+@app.post("/responders/{uid}/verify")
+def verify_responder(uid: int, db=Depends(get_db), u=Depends(require(*COMMAND))):
+    r = get_or_404(db, m.User, uid)
+    if r.role != "user":
+        raise HTTPException(422, "Only user accounts can be verified as responders")
+    prof = db.query(m.ResponderProfile).filter_by(user_id=uid).first()
+    if not prof:
+        prof = m.ResponderProfile(user_id=uid, skills=[], org=r.org, verified=True)
+        db.add(prof)
+    else:
+        prof.verified = True
+    audit(db, u, "responder.verify", "user", uid)
+    db.commit()
+    return {"user_id": uid, "verified": True}
+
+
+# ================= CHATBOT (SSE, READ-ONLY, ROLE-SCOPED) =================
+class ChatIn(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+    lang: Optional[Literal["en", "hi", "te"]] = None
+
+
+@app.post("/chat", dependencies=[Depends(limit(30))])
+def chat(b: ChatIn, db=Depends(get_db), u=Depends(current_user)):
+    return StreamingResponse(
+        chatbot.stream_chat(db, u, b.message.strip(), b.lang),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/chat/history")
+def chat_history(db=Depends(get_db), u=Depends(current_user)):
+    rows = db.query(m.ChatMessage).filter_by(user_id=u.id).order_by(m.ChatMessage.id.asc()).limit(100).all()
+    return [
+        {"id": r.id, "role": r.role, "content": r.content, "tools_used": r.tools_used or [],
+         "basic_mode": r.basic_mode, "created_at": r.created_at}
+        for r in rows
+    ]
+
+
+@app.delete("/chat/history")
+def clear_chat_history(db=Depends(get_db), u=Depends(current_user)):
+    db.execute(delete(m.ChatMessage).where(m.ChatMessage.user_id == u.id))
+    db.commit()
+    return {"cleared": True}
 
 
 # ================= NOTIFICATIONS / AUDIT / AGENTS / DASHBOARD =================
@@ -775,7 +1288,7 @@ def sim_start(b: SimIn, db=Depends(get_db), u=Depends(require(*COMMAND))):
         db.add(m.Vehicle(plate=f"SIM-{n + 1}", category=cat, capacity=cap, lat=17.385, lon=78.4867, is_simulated=True))
     db.add(m.Closure(name="SIM bridge closure", lat=clat - .1, lon=clon - .2, radius_km=2, verified=True, is_simulated=True))
     for n in range(3):
-        create_user(db, f"sim-responder{n}@sim.invalid", "!", f"SIM Responder {n + 1}", "responder", is_simulated=True).pw_hash = "!"
+        create_user(db, f"sim-responder{n}@sim.invalid", "!", f"SIM User {n + 1}", "user", is_simulated=True).pw_hash = "!"
     SIM.update(state="running", pending=ids, log=[])
     slog(f"DEMO / SIMULATION MODE: {b.disaster} severity {b.severity}, {len(ids)} simulated requests created")
     audit(db, u, "simulation.start", "simulation", None, disaster=b.disaster)
@@ -833,15 +1346,17 @@ def sim_reset(db=Depends(get_db), u=Depends(require(*COMMAND))):
     aids = [x for (x,) in db.query(m.Allocation.id).filter(m.Allocation.sos_id.in_(sids))] if sids else []
     mids = [x for (x,) in db.query(m.Mission.id).filter(m.Mission.allocation_id.in_(aids))] if aids else []
     for model, col, ids in ((m.Evidence, m.Evidence.mission_id, mids), (m.Delivery, m.Delivery.mission_id, mids),
+                            (m.MissionMessage, m.MissionMessage.mission_id, mids),
                             (m.Location, m.Location.mission_id, mids), (m.Consent, m.Consent.mission_id, mids),
                             (m.CheckIn, m.CheckIn.mission_id, mids), (m.Mission, m.Mission.id, mids),
-                            (m.Allocation, m.Allocation.id, aids), (m.Sos, m.Sos.id, sids)):
+                            (m.Allocation, m.Allocation.id, aids), (m.SosPhoto, m.SosPhoto.sos_id, sids),
+                            (m.Sos, m.Sos.id, sids)):
         if ids:
             db.execute(delete(model).where(col.in_(ids)))
     iids = [x for (x,) in db.query(m.Inventory.id).filter_by(is_simulated=True)]
     if iids:
         db.execute(delete(m.StockMove).where(m.StockMove.inventory_id.in_(iids)))
-    for model in (m.Inventory, m.Vehicle, m.Closure):
+    for model in (m.Inventory, m.Vehicle, m.Closure, m.HazardZone):
         db.execute(delete(model).where(model.is_simulated == True))  # noqa: E712
     sim_users = [x for (x,) in db.query(m.User.id).filter_by(is_simulated=True)]
     if sim_users:
@@ -894,3 +1409,15 @@ async def ws(sock: WebSocket, token: str = Query(...)):
 @app.get("/health")
 def health():
     return {"ok": True}
+
+
+FRONTEND_DIST = pathlib.Path(__file__).resolve().parents[2] / "frontend" / "dist"
+if (FRONTEND_DIST / "assets").exists():
+    app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIST / "assets")), name="assets")
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+def spa_fallback(full_path: str, request: Request):
+    if (FRONTEND_DIST / "index.html").exists() and "text/html" in request.headers.get("accept", ""):
+        return FileResponse(FRONTEND_DIST / "index.html")
+    raise HTTPException(404, "Not found")

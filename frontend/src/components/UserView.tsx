@@ -1,0 +1,784 @@
+import { useEffect, useState } from "react";
+import { LocateFixed, MapPin, Send, Trash2, Upload } from "lucide-react";
+import {
+  api,
+  formatCategory,
+  HELP_CATEGORIES,
+  plainRequestStatus,
+  plainTaskStatus,
+  RESOURCE_CATEGORIES,
+  statusBadgeClass,
+  UNITS_MAP,
+} from "../api";
+import { t } from "../i18n";
+import { useAppStore } from "../store";
+import type { InventoryItem, MissionItem, SosItem } from "../types";
+import { TacticalMap } from "./TacticalMap";
+import { EmptyState, Skeleton } from "./ui/primitives";
+
+export type UserTab = "help" | "requests" | "supplies" | "tasks";
+
+interface UserViewProps {
+  tab: UserTab;
+  onChangeTab: (tab: UserTab) => void;
+  onTasksChange: (hasTasks: boolean) => void;
+  refreshSignal: number;
+  onToast: (msg: string, kind?: "ok" | "err") => void;
+}
+
+const ACTIVE_TASK_STATUSES = ["ASSIGNED", "ACCEPTED", "IN_TRANSIT", "ARRIVED"];
+
+export function UserView({
+  tab,
+  onChangeTab,
+  onTasksChange,
+  refreshSignal,
+  onToast,
+}: UserViewProps) {
+  const { lang } = useAppStore();
+  const [loading, setLoading] = useState(true);
+  const [requests, setRequests] = useState<SosItem[]>([]);
+  const [supplies, setSupplies] = useState<InventoryItem[]>([]);
+  const [tasks, setTasks] = useState<MissionItem[]>([]);
+
+  // Help form
+  const [category, setCategory] = useState<string>("drinking_water");
+  const [people, setPeople] = useState(4);
+  const [description, setDescription] = useState("");
+  const [lat, setLat] = useState(17.4065);
+  const [lon, setLon] = useState(78.4772);
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  // Supplies form
+  const [supName, setSupName] = useState("Drinking Water Cans");
+  const [supCategory, setSupCategory] = useState<string>("water");
+  const [supQty, setSupQty] = useState(500);
+  const [supFacility, setSupFacility] = useState("Community Center");
+  const [supLat, setSupLat] = useState(17.385);
+  const [supLon, setSupLon] = useState(78.4867);
+  const [editQty, setEditQty] = useState<Record<number, number>>({});
+
+  // Delivery confirmation & Task controls
+  const [confirmQty, setConfirmQty] = useState<Record<number, number>>({});
+  const [consentMap, setConsentMap] = useState<Record<number, boolean>>({});
+  const [uploadingId, setUploadingId] = useState<number | null>(null);
+
+  const load = async () => {
+    try {
+      const [r, s, m] = await Promise.all([
+        api.mySos(),
+        api.listInventory("live"),
+        api.listMissions("live"),
+      ]);
+      setRequests(r);
+      setSupplies(s);
+      setTasks(m);
+      onTasksChange(m.length > 0);
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Could not load your data", "err");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void load();
+  }, [refreshSignal]);
+
+  const activeTask = tasks.find((tk) => ACTIVE_TASK_STATUSES.includes(tk.status));
+
+  // Auto-post location while consent switch is ON
+  useEffect(() => {
+    if (!activeTask || !consentMap[activeTask.id]) return;
+    const send = () => {
+      const fallbackLat = activeTask.pickup ? activeTask.pickup.lat : 17.39;
+      const fallbackLon = activeTask.pickup ? activeTask.pickup.lon : 78.49;
+      if (navigator.geolocation) {
+        navigator.geolocation.getCurrentPosition(
+          (p) =>
+            void api
+              .guardianLocation({
+                mission_id: activeTask.id,
+                lat: p.coords.latitude,
+                lon: p.coords.longitude,
+                accuracy_m: Math.round(p.coords.accuracy),
+              })
+              .catch(() => {}),
+          () =>
+            void api
+              .guardianLocation({
+                mission_id: activeTask.id,
+                lat: fallbackLat,
+                lon: fallbackLon,
+                accuracy_m: 20,
+              })
+              .catch(() => {})
+        );
+      }
+    };
+    const timer = window.setInterval(send, 20000);
+    return () => window.clearInterval(timer);
+  }, [activeTask?.id, consentMap]);
+
+  const pickBrowserLocation = (target: "help" | "supply") => {
+    if (!navigator.geolocation) {
+      onToast("Location not supported on this browser", "err");
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const la = Number(pos.coords.latitude.toFixed(5));
+        const lo = Number(pos.coords.longitude.toFixed(5));
+        if (target === "help") {
+          setLat(la);
+          setLon(lo);
+        } else {
+          setSupLat(la);
+          setSupLon(lo);
+        }
+        onToast("Location updated");
+      },
+      () => onToast("Location permission denied; tap map instead", "err")
+    );
+  };
+
+  const submitHelp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    try {
+      const res = await api.createSos({ category, description, lat, lon, people });
+      if (photoFile) {
+        await api.uploadSosPhoto(res.id, photoFile).catch(() => {});
+      }
+      setDescription("");
+      setPhotoFile(null);
+      onToast(`Request #${res.id} submitted`);
+      await load();
+      onChangeTab("requests");
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Could not submit request", "err");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const cancelRequest = async (id: number) => {
+    if (!window.confirm(`Cancel request #${id}?`)) return;
+    try {
+      await api.cancelSos(id);
+      onToast(`Request #${id} cancelled`);
+      await load();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Could not cancel request", "err");
+    }
+  };
+
+  const confirmReceived = async (missionId: number, defaultQty: number) => {
+    try {
+      const qty = confirmQty[missionId] ?? defaultQty;
+      await api.verifyMission(missionId, qty, "Confirmed by recipient");
+      onToast("Delivery confirmed");
+      await load();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Could not confirm delivery", "err");
+    }
+  };
+
+  const addSupply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await api.addInventory({
+        facility: supFacility,
+        facility_type: "warehouse",
+        category: supCategory,
+        name: supName,
+        unit: UNITS_MAP[supCategory] ?? "unit",
+        quantity: supQty,
+        low_stock_at: 10,
+        lat: supLat,
+        lon: supLon,
+      });
+      onToast("Supply added and waiting for Admin approval");
+      await load();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Could not add supply", "err");
+    }
+  };
+
+  const saveSupplyQty = async (id: number) => {
+    const qty = editQty[id];
+    if (qty === undefined) return;
+    try {
+      await api.editInventory(id, { quantity: qty });
+      onToast("Supply quantity updated");
+      await load();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Could not update supply", "err");
+    }
+  };
+
+  const removeSupply = async (id: number) => {
+    if (!window.confirm("Remove this supply listing?")) return;
+    try {
+      await api.deleteInventory(id);
+      onToast("Supply removed");
+      await load();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Could not remove supply", "err");
+    }
+  };
+
+  const toggleConsent = async (missionId: number, granted: boolean) => {
+    try {
+      const r = await api.guardianConsent(missionId, granted);
+      setConsentMap((p) => ({ ...p, [missionId]: r.tracking }));
+      onToast(r.tracking ? "Location sharing on" : "Location sharing off");
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Could not update sharing", "err");
+    }
+  };
+
+  const sendLocationNow = async (mi: MissionItem) => {
+    const la = mi.pickup ? mi.pickup.lat : 17.39;
+    const lo = mi.pickup ? mi.pickup.lon : 78.49;
+    try {
+      await api.guardianLocation({ mission_id: mi.id, lat: la, lon: lo, accuracy_m: 15 });
+      onToast("Location sent");
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Turn on location sharing first", "err");
+    }
+  };
+
+  const transitionTask = async (mid: number, to: string) => {
+    try {
+      await api.transitionMission(mid, to);
+      onToast(`Task updated: ${plainTaskStatus(to)}`);
+      await load();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Could not update task", "err");
+    }
+  };
+
+  const uploadTaskPhoto = async (mid: number, file: File | undefined) => {
+    if (!file) return;
+    setUploadingId(mid);
+    try {
+      await api.uploadEvidence(mid, file);
+      onToast("Photo uploaded");
+      await load();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Upload failed", "err");
+    } finally {
+      setUploadingId(null);
+    }
+  };
+
+  const triggerEmergency = async (mid: number) => {
+    if (!window.confirm("Send an emergency alert to Admin now?")) return;
+    try {
+      const r = await api.guardianSos(mid);
+      onToast(r.escalated_to, "err");
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Could not send alert", "err");
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="space-y-4">
+        <Skeleton className="h-12 w-full" />
+        <Skeleton className="h-72 w-full" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* HELP TAB */}
+      {tab === "help" && (
+        <div className="max-w-3xl mx-auto rounded-xl border border-slate-800 bg-slate-900/75 p-5 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold text-white">{t(lang, "submitRequest")}</h2>
+              <p className="text-xs text-slate-400">
+                Tell us what you need and tap the map to mark your location.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => pickBrowserLocation("help")}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-teal-300 cursor-pointer"
+            >
+              <LocateFixed className="w-3.5 h-3.5" /> {t(lang, "useMyLocation")}
+            </button>
+          </div>
+
+          <TacticalMap
+            pickLocation={{ lat, lon }}
+            onPickLocation={(la, lo) => {
+              setLat(la);
+              setLon(lo);
+            }}
+            center={[lat, lon]}
+            zoom={11}
+            heightClass="h-52"
+            showControls={false}
+            showLegend={false}
+          />
+
+          <form onSubmit={submitHelp} className="space-y-3.5">
+            <div>
+              <label className="block text-xs text-slate-300 mb-1.5">What do you need?</label>
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                {HELP_CATEGORIES.map((c) => (
+                  <button
+                    key={c.value}
+                    type="button"
+                    onClick={() => setCategory(c.value)}
+                    className={`py-2 px-2 rounded-lg border text-xs font-medium cursor-pointer ${
+                      category === c.value
+                        ? "bg-teal-500 text-slate-950 border-teal-400 font-semibold"
+                        : "bg-slate-950 border-slate-800 text-slate-300"
+                    }`}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">People affected</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={10000}
+                  value={people}
+                  onChange={(e) => setPeople(Number(e.target.value))}
+                  className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">Latitude</label>
+                <input
+                  type="number"
+                  step="0.00001"
+                  value={lat}
+                  onChange={(e) => setLat(Number(e.target.value))}
+                  className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">Longitude</label>
+                <input
+                  type="number"
+                  step="0.00001"
+                  value={lon}
+                  onChange={(e) => setLon(Number(e.target.value))}
+                  className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs font-mono"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">Short description</label>
+              <textarea
+                required
+                minLength={3}
+                rows={3}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Describe what happened and any urgent medical needs."
+                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm"
+              />
+            </div>
+
+            <label className="flex items-center gap-2 rounded-lg border border-dashed border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-300 cursor-pointer">
+              <Upload className="w-4 h-4 text-teal-400" />
+              <span>{photoFile ? photoFile.name : "Add optional photo (PNG/JPEG/WebP)"}</span>
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                className="hidden"
+                onChange={(e) => setPhotoFile(e.target.files?.[0] ?? null)}
+              />
+            </label>
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full py-2.5 rounded-lg bg-teal-500 hover:bg-teal-400 disabled:opacity-50 text-slate-950 font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Send className="w-4 h-4" />
+              {submitting ? "Sending..." : t(lang, "submitRequest")}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* MY REQUESTS TAB */}
+      {tab === "requests" && (
+        <div className="max-w-3xl mx-auto space-y-3">
+          {requests.length === 0 ? (
+            <EmptyState
+              title="No requests yet."
+              description="Open the Help tab to ask for water, food, medical aid, or rescue."
+            />
+          ) : (
+            requests.map((s) => (
+              <div
+                key={s.id}
+                className="rounded-xl border border-slate-800 bg-slate-900/75 p-4 space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-sm font-semibold text-white">
+                    #{s.id} · {formatCategory(s.category)} ({s.people} people)
+                  </div>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full border text-xs font-medium ${statusBadgeClass(
+                      s.status
+                    )}`}
+                  >
+                    {plainRequestStatus(s.status)}
+                  </span>
+                </div>
+
+                <p className="text-xs text-slate-300">{s.description}</p>
+
+                {s.missions?.map((mi) => (
+                  <div
+                    key={mi.mission_id}
+                    className="rounded-lg bg-slate-950 border border-slate-800 p-3 text-xs space-y-2"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-teal-300 font-medium">
+                        Delivery #{mi.mission_id} · {mi.quantity} {mi.unit} {mi.category}
+                      </span>
+                      <span className="text-slate-400">{plainTaskStatus(mi.status)}</span>
+                    </div>
+                    {mi.status === "ARRIVED" && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="number"
+                          min={0}
+                          value={confirmQty[mi.mission_id] ?? mi.quantity}
+                          onChange={(e) =>
+                            setConfirmQty((p) => ({
+                              ...p,
+                              [mi.mission_id]: Number(e.target.value),
+                            }))
+                          }
+                          className="w-24 rounded-lg bg-slate-900 border border-slate-700 px-2 py-1 font-mono"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => confirmReceived(mi.mission_id, mi.quantity)}
+                          className="px-3 py-1.5 rounded-lg bg-teal-500 hover:bg-teal-400 text-slate-950 font-semibold cursor-pointer"
+                        >
+                          I received it
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+
+                {["RECEIVED", "TRIAGED"].includes(s.status) && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => cancelRequest(s.id)}
+                      className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-rose-950/70 text-rose-200 border border-slate-700 text-xs cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* SUPPLIES TAB */}
+      {tab === "supplies" && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div className="lg:col-span-6 rounded-xl border border-slate-800 bg-slate-900/75 p-4 space-y-3">
+            <h2 className="text-sm font-semibold text-white">Offer Supplies</h2>
+            <p className="text-xs text-slate-400">
+              Admin approves listings before they are used for requests.
+            </p>
+            <TacticalMap
+              pickLocation={{ lat: supLat, lon: supLon }}
+              onPickLocation={(la, lo) => {
+                setSupLat(la);
+                setSupLon(lo);
+              }}
+              center={[supLat, supLon]}
+              zoom={10}
+              heightClass="h-44"
+              showControls={false}
+              showLegend={false}
+            />
+            <form onSubmit={addSupply} className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  required
+                  value={supName}
+                  onChange={(e) => setSupName(e.target.value)}
+                  placeholder="Item name"
+                  className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2"
+                />
+                <select
+                  value={supCategory}
+                  onChange={(e) => setSupCategory(e.target.value)}
+                  className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2"
+                >
+                  {RESOURCE_CATEGORIES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={supQty}
+                  onChange={(e) => setSupQty(Number(e.target.value))}
+                  placeholder="Quantity"
+                  className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 font-mono"
+                />
+                <input
+                  required
+                  value={supFacility}
+                  onChange={(e) => setSupFacility(e.target.value)}
+                  placeholder="Pickup place"
+                  className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2"
+                />
+              </div>
+              <button
+                type="submit"
+                className="w-full py-2.5 rounded-lg bg-teal-500 hover:bg-teal-400 text-slate-950 font-semibold text-sm cursor-pointer"
+              >
+                Add Supply
+              </button>
+            </form>
+          </div>
+
+          <div className="lg:col-span-6 space-y-2.5">
+            {supplies.length === 0 ? (
+              <EmptyState
+                title="No supplies listed yet."
+                description="Use the form to offer water, food, medicine, or shelter."
+              />
+            ) : (
+              supplies.map((item) => (
+                <div
+                  key={item.id}
+                  className="rounded-xl border border-slate-800 bg-slate-900/75 p-4 space-y-2.5 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-semibold text-white">{item.name}</div>
+                      <div className="text-slate-400">
+                        {item.facility} · {item.available} {item.unit} available
+                      </div>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-full border text-[11px] font-medium ${
+                        item.verified
+                          ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                          : "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                      }`}
+                    >
+                      {item.verified ? "Approved" : "Waiting for approval"}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2 pt-1">
+                    <input
+                      type="number"
+                      min={item.reserved}
+                      value={editQty[item.id] ?? item.quantity}
+                      onChange={(e) =>
+                        setEditQty((p) => ({ ...p, [item.id]: Number(e.target.value) }))
+                      }
+                      className="w-24 rounded-lg bg-slate-950 border border-slate-700 px-2 py-1 font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => saveSupplyQty(item.id)}
+                      className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 cursor-pointer"
+                    >
+                      Update
+                    </button>
+                    {item.reserved === 0 && (
+                      <button
+                        type="button"
+                        onClick={() => removeSupply(item.id)}
+                        className="ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-950/70 text-rose-200 border border-slate-700 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> Remove
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TASKS TAB (only visible when assigned) */}
+      {tab === "tasks" && (
+        <div className="max-w-3xl mx-auto space-y-4">
+          {!activeTask ? (
+            <EmptyState
+              title="No active delivery task."
+              description="Assigned deliveries from Admin appear here."
+            />
+          ) : (
+            (() => {
+              const mi = activeTask;
+              const consented = consentMap[mi.id] ?? false;
+              const nextBtn =
+                mi.status === "ASSIGNED"
+                  ? { label: "Accept", to: "ACCEPTED" }
+                  : mi.status === "ACCEPTED"
+                  ? { label: "On the way", to: "IN_TRANSIT" }
+                  : mi.status === "IN_TRANSIT"
+                  ? { label: "Arrived", to: "ARRIVED" }
+                  : null;
+              return (
+                <div className="rounded-xl border border-slate-800 bg-slate-900/75 p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-mono text-slate-400">
+                        Task #{mi.id} · Vehicle {mi.vehicle_plate}
+                      </div>
+                      <h3 className="text-base font-semibold text-white">
+                        Deliver {mi.quantity} {mi.unit} {mi.category}
+                      </h3>
+                    </div>
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full border text-xs font-medium ${statusBadgeClass(
+                        mi.status
+                      )}`}
+                    >
+                      {plainTaskStatus(mi.status)}
+                    </span>
+                  </div>
+
+                  <TacticalMap
+                    missions={[mi]}
+                    center={mi.sos ? [mi.sos.lat, mi.sos.lon] : [17.385, 78.4867]}
+                    zoom={12}
+                    heightClass="h-56"
+                    showControls={false}
+                    showLegend={false}
+                  />
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div className="rounded-lg bg-slate-950 border border-slate-800 p-3">
+                      <div className="text-slate-400">Pickup</div>
+                      <div className="font-semibold text-white">{mi.pickup?.facility}</div>
+                    </div>
+                    <div className="rounded-lg bg-slate-950 border border-slate-800 p-3">
+                      <div className="text-slate-400">Dropoff</div>
+                      <div className="font-semibold text-white">
+                        Request #{mi.sos?.id} ({mi.sos?.people} people)
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Location Consent Switch */}
+                  <div className="rounded-lg bg-slate-950 border border-slate-800 p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <span className="text-slate-300">
+                      Share your location so Admin can track this delivery.
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => toggleConsent(mi.id, !consented)}
+                        className={`px-3 py-1.5 rounded-lg font-semibold border cursor-pointer ${
+                          consented
+                            ? "bg-emerald-500/20 border-emerald-500 text-emerald-200"
+                            : "bg-slate-800 border-slate-700 text-slate-300"
+                        }`}
+                      >
+                        Location: {consented ? "ON" : "OFF"}
+                      </button>
+                      {consented && (
+                        <button
+                          type="button"
+                          onClick={() => sendLocationNow(mi)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-teal-300 cursor-pointer"
+                        >
+                          <MapPin className="w-3.5 h-3.5" /> Send GPS
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {nextBtn && (
+                    <button
+                      type="button"
+                      onClick={() => transitionTask(mi.id, nextBtn.to)}
+                      className="w-full py-3 rounded-lg bg-teal-500 hover:bg-teal-400 text-slate-950 font-semibold text-sm cursor-pointer"
+                    >
+                      {nextBtn.label}
+                    </button>
+                  )}
+
+                  {mi.status === "ARRIVED" && (
+                    <label className="flex items-center justify-between gap-2 rounded-lg border border-dashed border-teal-500/50 bg-teal-950/20 px-4 py-3 text-xs text-teal-200 cursor-pointer">
+                      <span className="inline-flex items-center gap-2">
+                        <Upload className="w-4 h-4" />
+                        {uploadingId === mi.id ? "Uploading..." : "Add photo"}
+                      </span>
+                      <span className="font-mono">{mi.evidence?.length ?? 0} uploaded</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        className="hidden"
+                        onChange={(e) => uploadTaskPhoto(mi.id, e.target.files?.[0])}
+                      />
+                    </label>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.guardianCheckin(mi.id, "OK");
+                        onToast("Check-in OK sent");
+                      }}
+                      className="py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-emerald-300 cursor-pointer"
+                    >
+                      Check-in OK
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => triggerEmergency(mi.id)}
+                      className="py-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      Emergency
+                    </button>
+                  </div>
+                </div>
+              );
+            })()
+          )}
+        </div>
+      )}
+
+      <footer className="text-center text-xs text-rose-300 pt-2">
+        {t(lang, "footer112")}
+      </footer>
+    </div>
+  );
+}

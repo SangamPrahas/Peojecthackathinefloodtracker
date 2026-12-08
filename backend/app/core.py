@@ -8,7 +8,7 @@ from .db import get_db
 from . import models as m
 
 SECRET = os.getenv("JWT_SECRET") or secrets.token_urlsafe(32)  # ephemeral if unset (see SECURITY.md)
-COMMAND = ("command", "admin")
+COMMAND = ("admin",)
 
 
 # ---------- passwords & tokens ----------
@@ -58,7 +58,7 @@ def require(*roles):
     return dep
 
 
-def create_user(db, email, password, name, role="citizen", **kw):
+def create_user(db, email, password, name, role="user", **kw):
     if role not in m.ROLES:
         raise ValueError("bad role")
     u = m.User(email=email.lower(), name=name, role=role, pw_hash=hash_pw(password), **kw)
@@ -83,11 +83,55 @@ def limit(per_min=None):
     return dep
 
 
-# ---------- geo ----------
+# ---------- geo (PostGIS on Postgres, haversine fallback on SQLite) ----------
 def haversine(lat1, lon1, lat2, lon2):
     p1, p2 = math.radians(lat1), math.radians(lat2)
     a = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2
     return 6371.0088 * 2 * math.asin(math.sqrt(a))
+
+
+def is_postgres(db: Session) -> bool:
+    try:
+        return db.bind is not None and db.bind.dialect.name == "postgresql"
+    except Exception:
+        return False
+
+
+def postgis_distance_km(db: Session, lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Uses PostGIS ST_Distance when running on PostgreSQL+PostGIS, else falls back to haversine."""
+    if is_postgres(db):
+        try:
+            from sqlalchemy import text
+
+            val = db.execute(
+                text(
+                    "SELECT ST_Distance("
+                    "ST_SetSRID(ST_MakePoint(:lon1, :lat1), 4326)::geography,"
+                    "ST_SetSRID(ST_MakePoint(:lon2, :lat2), 4326)::geography"
+                    ") / 1000.0"
+                ),
+                {"lat1": lat1, "lon1": lon1, "lat2": lat2, "lon2": lon2},
+            ).scalar()
+            if val is not None:
+                return float(val)
+        except Exception:
+            pass
+    return haversine(lat1, lon1, lat2, lon2)
+
+
+def point_in_polygon(lat: float, lon: float, polygon: list) -> bool:
+    """Ray-casting geofence check (used on SQLite; PostGIS ST_Contains used when Postgres+PostGIS)."""
+    if not polygon or len(polygon) < 3:
+        return False
+    inside = False
+    j = len(polygon) - 1
+    for i in range(len(polygon)):
+        yi, xi = polygon[i][0], polygon[i][1]
+        yj, xj = polygon[j][0], polygon[j][1]
+        if ((yi > lat) != (yj > lat)) and (lon < (xj - xi) * (lat - yi) / ((yj - yi) or 1e-12) + xi):
+            inside = not inside
+        j = i
+    return inside
 
 
 # ---------- events (WebSocket + polling fallback share this log) ----------

@@ -1,0 +1,107 @@
+import { expect, test } from "@playwright/test";
+import path from "node:path";
+
+const PNG_BYTES = Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  Buffer.alloc(64, 0x30),
+]);
+
+const SHOT_DIR = process.env.E2E_SHOT_DIR || "/tmp/reliefmesh_e2e_shots";
+
+async function signInAs(page: import("@playwright/test").Page, email: string, pw: string) {
+  await page.getByPlaceholder("name@example.com").fill(email);
+  await page.getByPlaceholder("Minimum 8 characters").fill(pw);
+  await page.locator("form").getByRole("button", { name: /Sign In/i }).click();
+  await expect(page.getByText(/Alerts/i)).toBeVisible();
+  await page.getByLabel("Language").selectOption("en");
+}
+
+test("two-role e2e: User help -> Admin approve & assign -> User deliver -> confirm -> Admin complete", async ({
+  page,
+}) => {
+  page.on("dialog", (d) => d.accept());
+
+  // 1. User requests help + asks chatbot (375px mobile)
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "Admin", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "User", exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "User", exact: true }).click();
+  await page.locator("form").getByRole("button", { name: /Sign In/i }).click();
+  await page.getByLabel("Language").selectOption("en");
+
+  const desc = `E2E clean drinking water ${Date.now()}`;
+  await page
+    .getByPlaceholder(/Describe what happened/i)
+    .fill(desc);
+  await page.getByRole("button", { name: /Request Help/i }).click();
+  await expect(page.getByText(desc)).toBeVisible();
+  await page.screenshot({ path: path.join(SHOT_DIR, "user-375.png") });
+
+  await page.getByRole("button", { name: /^Ask$/i }).click();
+  await page.getByRole("button", { name: /What is my request status\?/i }).click();
+  await expect(page.getByText(/Basic mode/i).first()).toBeVisible();
+  await page.getByRole("button", { name: /Close/i }).click();
+  await page.getByRole("button", { name: /Sign Out/i }).click();
+
+  // 2. Admin analyses, approves, and assigns Ravi (1440px desktop)
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole("button", { name: "Admin", exact: true }).click();
+  await page.locator("form").getByRole("button", { name: /Sign In/i }).click();
+  await page.getByLabel("Language").selectOption("en");
+
+  await page.getByRole("button", { name: /^Requests$/i }).first().click();
+  await page.locator("tr", { hasText: /Drinking Water/i }).first().click();
+  await page.getByRole("button", { name: /Run analysis/i }).click();
+  await expect(page.getByText(/Suggested supplies/i)).toBeVisible();
+  await page.screenshot({ path: path.join(SHOT_DIR, "admin-1440.png") });
+
+  await page.getByRole("button", { name: /^Approve$/i }).first().click();
+  // Select Ravi Kumar as delivery person so we know who to sign in as
+  const driverSelect = page.getByLabel("Delivery person").first();
+  await expect(driverSelect).toBeVisible();
+  const raviOpt = await driverSelect.locator("option", { hasText: "Ravi Kumar" }).getAttribute("value");
+  if (raviOpt) await driverSelect.selectOption(raviOpt);
+  await page.getByRole("button", { name: /Assign delivery/i }).first().click();
+  await expect(page.getByText(/Task #\d+ assigned/i)).toBeVisible();
+  await page.getByRole("button", { name: /Sign Out/i }).click();
+
+  // 3. Assigned User (Ravi) opens Tasks tab (768px tablet), shares consent, delivers with photo
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await signInAs(page, "ravi@reliefmesh.local", "DemoPass123!");
+  await page.getByRole("button", { name: /^Tasks$/i }).first().click();
+  await expect(page.getByText(/Share your location/i)).toBeVisible();
+
+  await page.getByRole("button", { name: /Location: OFF/i }).click();
+  await page.getByRole("button", { name: /Check-in OK/i }).click();
+  await page.getByRole("button", { name: /^Accept$/i }).click();
+  await page.getByRole("button", { name: /^On the way$/i }).click();
+  await page.getByRole("button", { name: /^Arrived$/i }).click();
+  await page.screenshot({ path: path.join(SHOT_DIR, "tasks-768.png") });
+
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "proof.png",
+    mimeType: "image/png",
+    buffer: PNG_BYTES,
+  });
+  await expect(page.getByText(/1 uploaded/i)).toBeVisible();
+  await page.getByRole("button", { name: /Sign Out/i }).click();
+
+  // 4. Recipient User confirms delivery ("I received it")
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await signInAs(page, "user@reliefmesh.local", "DemoPass123!");
+  await page.getByRole("button", { name: /My Requests/i }).first().click();
+  await page.getByRole("button", { name: /I received it/i }).first().click();
+  await expect(page.getByText(/Delivery confirmed/i)).toBeVisible();
+  await page.getByRole("button", { name: /Sign Out/i }).click();
+
+  // 5. Admin completes delivery & checks Settings -> Chain valid
+  await signInAs(page, "admin@reliefmesh.local", "AdminPass123!");
+  await page.getByRole("button", { name: /^Deliveries$/i }).first().click();
+  await page.getByRole("button", { name: /^Complete$/i }).first().click();
+  await expect(page.getByText(/Delivery completed/i)).toBeVisible();
+
+  await page.getByRole("button", { name: /^Settings$/i }).first().click();
+  await expect(page.getByText(/Chain valid/i)).toBeVisible();
+});

@@ -29,16 +29,23 @@ class Actor:
     def post(self, *a, **k): return self.c.post(*a, headers=self.h, **k)
     def get(self, *a, **k): return self.c.get(*a, headers=self.h, **k)
     def patch(self, *a, **k): return self.c.patch(*a, headers=self.h, **k)
+    def put(self, *a, **k): return self.c.put(*a, headers=self.h, **k)
+    def delete(self, *a, **k): return self.c.delete(*a, headers=self.h, **k)
 
 
 @pytest.fixture()
 def world(client):
     with SessionLocal() as db:
-        for email, role in (("admin@x.in", "admin"), ("cmd@x.in", "command"), ("wm@x.in", "warehouse_manager"),
-                            ("wm2@x.in", "warehouse_manager"), ("resp@x.in", "responder"), ("cit2@x.in", "citizen")):
-            create_user(db, email, "password123", role.title(), role)
+        create_user(db, "admin@x.in", "password123", "Admin", "admin")
+        create_user(db, "u2@x.in", "password123", "User Two", "user")
+        create_user(db, "u3@x.in", "password123", "User Three", "user")
         db.commit()
-    client.post("/auth/register", json={"email": "cit@x.in", "password": "password123", "name": "Asha", "lang": "te"})
-    w = {k: Actor(client, f"{k}@x.in") for k in ("admin", "cmd", "wm", "wm2", "resp", "cit", "cit2")}
+    client.post("/auth/register", json={"email": "u1@x.in", "password": "password123", "name": "Asha", "lang": "te"})
+    w = {
+        "admin": Actor(client, "admin@x.in"),
+        "u1": Actor(client, "u1@x.in"),
+        "u2": Actor(client, "u2@x.in"),
+        "u3": Actor(client, "u3@x.in"),
+    }
     w["client"] = client
     return w

@@ -4,8 +4,8 @@ import os, time, uuid, math
 from datetime import datetime, timezone, timedelta
 from typing import Literal
 from pydantic import BaseModel
-from . import models as m, rules, llm
-from .core import haversine, verify_chain
+from . import models as m, rules, llm, weather
+from .core import haversine, postgis_distance_km, verify_chain
 
 
 class AgentResult(BaseModel):
@@ -28,7 +28,7 @@ def t_search_inventory(db, category, lat, lon, sim, limit=3):
                                         m.Inventory.is_simulated == sim).all()
     out = [{"inventory_id": r.id, "name": r.name, "facility": r.facility, "org": r.org,
             "available": r.quantity - r.reserved, "unit": r.unit, "lat": r.lat, "lon": r.lon,
-            "distance_km": round(haversine(lat, lon, r.lat, r.lon), 1)} for r in rows if r.quantity - r.reserved > 0]
+            "distance_km": round(postgis_distance_km(db, lat, lon, r.lat, r.lon), 1)} for r in rows if r.quantity - r.reserved > 0]
     return sorted(out, key=lambda x: x["distance_km"])[:limit]
 
 
@@ -48,7 +48,7 @@ def t_vehicles(db, sim):
 
 
 def t_responders(db, sim):
-    return db.query(m.User).filter(m.User.role.in_(["responder", "driver"]), m.User.available == True,  # noqa
+    return db.query(m.User).filter(m.User.role == "user", m.User.available == True,  # noqa
                                    m.User.active == True, m.User.is_simulated == sim).all()  # noqa
 
 
@@ -110,11 +110,11 @@ class DisasterIntel(Agent):
         s = ctx["sos"]
         near = tb.call("nearby_sos", sos=s)
         crit = [r.id for r in near if (r.priority_score or 0) >= 70]
+        w_info = weather.get_weather(s.lat, s.lon)
         out = {"related_incident_ids": [r.id for r in near], "cluster_size": len(near) + 1,
                "critical_nearby": crit, "risk": "ELEVATED" if len(near) >= 3 or crit else "NORMAL",
                "information_labels": {"user_reported": len(near) + 1, "verified": 0, "external_data": 0, "ai_estimate": 1},
-               "weather": {"provider": None, "status": "NOT_CONFIGURED",
-                           "note": "Forecasts are never treated as confirmed alerts"}}
+               "weather": w_info}
         return out, round(0.4 + 0.1 * min(len(near), 4), 2), [f"{len(near)} other open SOS within 5 km (user-reported)"], \
             ["No official weather/hazard feed configured: risk is based on user reports only"], False
 

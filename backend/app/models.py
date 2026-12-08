@@ -4,8 +4,7 @@ from sqlalchemy import (String, Integer, Float, Boolean, DateTime, ForeignKey, T
                         CheckConstraint, event)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-ROLES = ("citizen", "volunteer", "responder", "driver", "ngo_operator", "warehouse_manager",
-         "hospital_operator", "command", "admin")
+ROLES = ("user", "admin")
 
 
 def now():
@@ -214,6 +213,51 @@ class CheckIn(Row, Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     mission_id: Mapped[int] = mapped_column(ForeignKey("missions.id"), index=True)
     status: Mapped[str] = S(10)  # OK | HELP
+
+
+class ResponderProfile(Row, Base):
+    __tablename__ = "responder_profiles"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), unique=True, index=True)
+    skills: Mapped[list] = mapped_column(JSON, default=list)
+    org: Mapped[Optional[str]] = S(120, nullable=True)
+    verified: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class MissionMessage(Row, Base):
+    __tablename__ = "mission_messages"
+    mission_id: Mapped[int] = mapped_column(ForeignKey("missions.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    sender_name: Mapped[str] = S(80)
+    sender_role: Mapped[str] = S(30)
+    body: Mapped[str] = mapped_column(Text)
+
+
+class HazardZone(Row, Base):
+    __tablename__ = "hazard_zones"
+    name: Mapped[str] = S(120)
+    kind: Mapped[str] = S(40, default="flood")
+    polygon: Mapped[list] = mapped_column(JSON)  # list of [lat, lon] points
+    note: Mapped[Optional[str]] = S(300, nullable=True)
+    created_by: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    is_simulated: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+
+
+class ChatMessage(Row, Base):
+    __tablename__ = "chat_messages"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    role: Mapped[str] = S(20)  # user | assistant
+    content: Mapped[str] = mapped_column(Text)
+    tools_used: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    basic_mode: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class SosPhoto(Row, Base):
+    __tablename__ = "sos_photos"
+    sos_id: Mapped[int] = mapped_column(ForeignKey("sos.id"), index=True)
+    sha256: Mapped[str] = S(64)
+    path: Mapped[str] = S(200)
+    content_type: Mapped[str] = S(30)
+    uploaded_by: Mapped[int] = mapped_column(Integer)
 
 
 @event.listens_for(Delivery, "before_update")
