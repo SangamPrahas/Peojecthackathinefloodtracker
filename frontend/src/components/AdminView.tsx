@@ -1,6 +1,15 @@
 import { useEffect, useState } from "react";
 import { Eye, Play, ShieldCheck } from "lucide-react";
 import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import {
   api,
   fetchEvidenceBlobUrl,
   formatCategory,
@@ -25,6 +34,7 @@ import type {
   InventoryItem,
   Lang,
   MissionItem,
+  NotificationItem,
   OrchestrateResponse,
   Role,
   SimLogEntry,
@@ -71,6 +81,7 @@ export function AdminView({
   const [users, setUsers] = useState<AdminUserRow[]>([]);
   const [auditRows, setAuditRows] = useState<AuditRow[]>([]);
   const [auditValid, setAuditValid] = useState<boolean | null>(null);
+  const [deliveryAlerts, setDeliveryAlerts] = useState<NotificationItem[]>([]);
 
   // Requests filters & detail drawer
   const [fStatus, setFStatus] = useState("ALL");
@@ -123,6 +134,14 @@ export function AdminView({
       setAllocs(al);
       setMissions(mi);
 
+      if (tab === "deliveries") {
+        const notes = await api.notifications();
+        setDeliveryAlerts(
+          notes.filter((n) =>
+            ["missed_checkin", "connectivity_loss", "responder_sos", "escalation"].includes(n.kind)
+          )
+        );
+      }
       if (tab === "settings") {
         const [u, au, av, sl] = await Promise.all([
           api.listUsers(),
@@ -329,6 +348,35 @@ export function AdminView({
               </div>
             </div>
           </div>
+
+          {Object.keys(dash?.available_stock ?? {}).length > 0 && (
+            <div className="rounded-xl border border-slate-800 bg-slate-900/75 p-4">
+              <div className="text-sm font-semibold text-white mb-2">Available supplies</div>
+              <div className="h-44 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={Object.entries(dash?.available_stock ?? {}).map(([name, units]) => ({
+                      name,
+                      units,
+                    }))}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                    <XAxis dataKey="name" tick={{ fill: "#94a3b8", fontSize: 11 }} />
+                    <YAxis tick={{ fill: "#94a3b8", fontSize: 11 }} />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: "#0f172a",
+                        borderColor: "#334155",
+                        borderRadius: "8px",
+                        fontSize: "12px",
+                      }}
+                    />
+                    <Bar dataKey="units" fill="#14b8a6" radius={[6, 6, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {/* Newest Critical Requests */}
@@ -614,8 +662,20 @@ export function AdminView({
                     Suggested supplies &amp; delivery assignment
                   </div>
                   {reqAllocs.length === 0 ? (
-                    <div className="text-xs text-slate-500">
-                      Click "{t(lang, "runAnalysis")}" to check matching supplies.
+                    <div className="text-xs text-slate-400 space-y-1">
+                      <div>
+                        {analysis
+                          ? "No warehouse supplies proposed for this request."
+                          : `Click "${t(lang, "runAnalysis")}" to check matching supplies.`}
+                      </div>
+                      {analysis &&
+                        analysis.agents
+                          .flatMap((ag) => ag.warnings)
+                          .map((w, idx) => (
+                            <div key={idx} className="text-amber-300">
+                              • {w}
+                            </div>
+                          ))}
                     </div>
                   ) : (
                     reqAllocs.map((a) => {
@@ -879,12 +939,27 @@ export function AdminView({
                     ? `${r.alerts.length} check-in/connectivity alert(s) found`
                     : "All active deliveries checked in"
                 );
+                await load();
               }}
               className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-amber-300 cursor-pointer"
             >
               Check missed check-ins
             </button>
           </div>
+
+          {deliveryAlerts.length > 0 && (
+            <div className="rounded-xl border border-rose-500/40 bg-rose-950/25 p-3 space-y-1.5 text-xs">
+              <div className="font-semibold text-rose-200">Safety &amp; check-in alerts</div>
+              {deliveryAlerts.slice(0, 5).map((al) => (
+                <div key={al.id} className="text-rose-100 flex justify-between gap-2">
+                  <span>{al.body}</span>
+                  <span className="font-mono text-[10px] text-rose-300 shrink-0">
+                    {formatAge(al.at)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
 
           {missions.length === 0 ? (
             <EmptyState
@@ -976,6 +1051,25 @@ export function AdminView({
                       className="px-3 py-1.5 rounded-lg bg-teal-500 hover:bg-teal-400 text-slate-950 font-semibold cursor-pointer"
                     >
                       Complete
+                    </button>
+                  )}
+
+                  {["ASSIGNED", "ACCEPTED", "IN_TRANSIT", "ARRIVED"].includes(mi.status) && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!window.confirm(`Cancel delivery #${mi.id}?`)) return;
+                        try {
+                          await api.transitionMission(mi.id, "CANCELLED", "Cancelled by Admin");
+                          onToast("Delivery cancelled");
+                          await load();
+                        } catch (e) {
+                          onToast(e instanceof Error ? e.message : "Cancel failed", "err");
+                        }
+                      }}
+                      className="ml-auto px-2.5 py-1 rounded bg-slate-800 hover:bg-rose-950/70 border border-slate-700 text-rose-200 cursor-pointer"
+                    >
+                      Cancel
                     </button>
                   )}
                 </div>

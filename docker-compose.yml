@@ -18,9 +18,13 @@ services:
   backend:
     build: ./backend
     env_file:
-      - ./backend/.env
+      - path: ./backend/.env
+        required: false
     environment:
       DATABASE_URL: postgresql+psycopg://reliefmesh:reliefmesh_dev_password@db:5432/reliefmesh
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@reliefmesh.local}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-AdminPass123!}
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production-to-32-chars}
       CORS_ORIGINS: http://localhost:5173,http://localhost:3000,http://localhost:8000
     ports:
       - "8000:8000"

@@ -254,6 +254,8 @@ export function TacticalMap({
             : r.freshness === "SIMULATED"
             ? "#a78bfa"
             : "#f59e0b";
+        const mins = Math.floor(r.location.age_s / 60);
+        const ageText = mins <= 0 ? "updated just now" : `updated ${mins} min ago`;
         L.circleMarker([r.location.lat, r.location.lon], {
           radius: 8,
           color: "#ecfeff",
@@ -262,7 +264,7 @@ export function TacticalMap({
           fillOpacity: 1,
         })
           .bindPopup(
-            `<div class="text-xs"><strong>Responder #${r.user_id} (Mission #${r.mission_id})</strong><br/>Freshness: <b>${r.freshness}</b> (${r.location.age_s}s ago)<br/>Accuracy: ±${r.location.accuracy_m ?? "?"}m · Battery: ${r.location.battery_pct ?? "?"}%</div>`
+            `<div class="text-xs"><strong>Delivery #${r.mission_id}</strong><br/>Status: <b>${r.freshness}</b> (${ageText})<br/>Accuracy: ±${r.location.accuracy_m ?? "?"}m · Battery: ${r.location.battery_pct ?? "?"}%</div>`
           )
           .addTo(group);
       }

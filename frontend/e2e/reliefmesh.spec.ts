@@ -105,3 +105,44 @@ test("two-role e2e: User help -> Admin approve & assign -> User deliver -> confi
   await page.getByRole("button", { name: /^Settings$/i }).first().click();
   await expect(page.getByText(/Chain valid/i)).toBeVisible();
 });
+
+test("all remaining tabs: User Supplies CRUD + Admin Overview/Map/Supplies/Light Theme/Demo Mode", async ({
+  page,
+}) => {
+  page.on("dialog", (d) => d.accept());
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.goto("/");
+
+  // User offers and removes a supply
+  await signInAs(page, "user@reliefmesh.local", "DemoPass123!");
+  await page.getByRole("button", { name: /^Supplies$/i }).first().click();
+  await page.getByPlaceholder("Item name").fill("E2E Blankets");
+  await page.getByRole("button", { name: /Add Supply/i }).click();
+  await expect(page.getByText("E2E Blankets")).toBeVisible();
+  await page.getByRole("button", { name: /Remove/i }).first().click();
+  await page.getByRole("button", { name: /Sign Out/i }).click();
+
+  // Admin Overview + Recharts + Map + Supplies + Light Theme + Demo Mode
+  await signInAs(page, "admin@reliefmesh.local", "AdminPass123!");
+  await expect(page.getByText("Open requests", { exact: true })).toBeVisible();
+  await expect(page.getByText("Available supplies")).toBeVisible();
+
+  await page.getByRole("button", { name: /^Map$/i }).first().click();
+  await expect(page.getByPlaceholder("Search map...")).toBeVisible();
+
+  await page.getByRole("button", { name: /^Supplies$/i }).first().click();
+  await expect(page.getByText(/Hyderabad Central Depot/i).first()).toBeVisible();
+
+  // Light theme toggle
+  await page.getByRole("button", { name: /^Light$/i }).click();
+  await expect(page.locator("html")).toHaveClass(/light/);
+  await page.getByRole("button", { name: /^Dark$/i }).click();
+
+  // Demo mode start -> step -> banner -> reset
+  await page.getByRole("button", { name: /^Settings$/i }).first().click();
+  await page.getByRole("button", { name: /Start demo/i }).click();
+  await expect(page.getByText(/DEMO DATA — NOT REAL EMERGENCIES/i)).toBeVisible();
+  await page.getByRole("button", { name: /Next step/i }).click();
+  await page.getByRole("button", { name: /^Reset$/i }).click();
+  await expect(page.getByText(/Start demo/i)).toBeVisible();
+});
