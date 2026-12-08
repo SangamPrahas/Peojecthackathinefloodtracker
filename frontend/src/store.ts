@@ -40,6 +40,11 @@ const savedTheme = ((): ThemeMode => {
   }
 })();
 
+if (typeof document !== "undefined") {
+  document.documentElement.classList.toggle("dark", savedTheme === "dark");
+  document.documentElement.classList.toggle("light", savedTheme === "light");
+}
+
 const savedLang = ((): Lang => {
   try {
     const v = localStorage.getItem("rm_lang");

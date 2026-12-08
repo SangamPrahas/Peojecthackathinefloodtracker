@@ -24,25 +24,86 @@
   }
 }
 
-/* Light theme surface overrides */
+/* Light theme surface & contrast overrides */
 html.light .bg-\[\#0B1220\] {
   background-color: #f1f5f9 !important;
-  color: #0f172a;
+  color: #0f172a !important;
+}
+
+html.light header,
+html.light nav {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  border-color: #cbd5e1 !important;
+}
+
+html.light aside {
+  background-color: #f8fafc !important;
+  color: #0f172a !important;
+  border-color: #cbd5e1 !important;
 }
 
 html.light [class*="bg-slate-950"] {
   background-color: #f8fafc !important;
-  color: #0f172a;
+  color: #0f172a !important;
 }
 
 html.light [class*="bg-slate-900"] {
   background-color: #ffffff !important;
-  color: #0f172a;
+  color: #0f172a !important;
 }
 
-html.light [class*="bg-slate-800"] {
+html.light [class*="bg-slate-800"],
+html.light [class*="bg-slate-700"] {
   background-color: #e2e8f0 !important;
-  color: #0f172a;
+  color: #0f172a !important;
+}
+
+html.light [class*="bg-teal-500/15"],
+html.light [class*="bg-cyan-500/20"],
+html.light [class*="bg-teal-950"],
+html.light [class*="bg-cyan-950"],
+html.light [class*="bg-cyan-900"] {
+  background-color: #ccfbf1 !important;
+  color: #115e59 !important;
+  border-color: #5eead4 !important;
+}
+
+html.light [class*="bg-sky-500/1"] {
+  background-color: #e0f2fe !important;
+  color: #0369a1 !important;
+}
+
+html.light [class*="bg-violet-500/1"] {
+  background-color: #ede9fe !important;
+  color: #6d28d9 !important;
+}
+
+html.light [class*="bg-emerald-500/1"],
+html.light [class*="bg-emerald-500/2"] {
+  background-color: #d1fae5 !important;
+  color: #065f46 !important;
+}
+
+html.light [class*="bg-amber-500/1"],
+html.light [class*="bg-amber-500/2"] {
+  background-color: #fef3c7 !important;
+  color: #92400e !important;
+}
+
+html.light [class*="bg-orange-500/1"],
+html.light [class*="bg-orange-500/2"],
+html.light [class*="bg-orange-500/3"] {
+  background-color: #ffedd5 !important;
+  color: #9a3412 !important;
+}
+
+html.light [class*="bg-rose-500/1"],
+html.light [class*="bg-rose-500/2"],
+html.light [class*="bg-rose-500/3"],
+html.light [class*="bg-rose-950"] {
+  background-color: #ffe4e6 !important;
+  color: #9f1239 !important;
 }
 
 html.light [class*="border-slate-800"],
@@ -57,8 +118,60 @@ html.light .text-slate-200 {
 }
 
 html.light .text-slate-300,
-html.light .text-slate-400 {
+html.light .text-slate-400,
+html.light .text-slate-500 {
   color: #475569 !important;
+}
+
+html.light .text-teal-200,
+html.light .text-teal-300,
+html.light .text-cyan-200,
+html.light .text-cyan-300 {
+  color: #115e59 !important;
+}
+
+html.light .text-sky-200,
+html.light .text-sky-300 {
+  color: #0369a1 !important;
+}
+
+html.light .text-violet-200,
+html.light .text-violet-300 {
+  color: #6d28d9 !important;
+}
+
+html.light .text-emerald-200,
+html.light .text-emerald-300 {
+  color: #065f46 !important;
+}
+
+html.light .text-amber-200,
+html.light .text-amber-300 {
+  color: #92400e !important;
+}
+
+html.light .text-orange-200,
+html.light .text-orange-300 {
+  color: #9a3412 !important;
+}
+
+html.light .text-rose-100,
+html.light .text-rose-200,
+html.light .text-rose-300 {
+  color: #9f1239 !important;
+}
+
+html.light .bg-teal-500,
+html.light .bg-teal-500 *,
+html.light .bg-rose-600,
+html.light .bg-rose-600 *,
+html.light .bg-rose-500,
+html.light .bg-rose-500 * {
+  color: #ffffff !important;
+}
+
+html.light .bg-teal-500 {
+  background-color: #0d9488 !important;
 }
 
 html.light input,
@@ -69,10 +182,14 @@ html.light textarea {
   border-color: #cbd5e1 !important;
 }
 
-/* Leaflet dark tactical overrides */
+/* Leaflet tactical overrides */
 .leaflet-container {
   background: #0b1220;
   font-family: inherit;
+}
+
+html.light .leaflet-container {
+  background: #e2e8f0;
 }
 
 html.dark .leaflet-tile-pane {
@@ -87,11 +204,28 @@ html.dark .leaflet-tile-pane {
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
 }
 
+html.light .leaflet-popup-content-wrapper,
+html.light .leaflet-popup-tip {
+  background: #ffffff;
+  color: #0f172a;
+  border: 1px solid #cbd5e1;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.14);
+}
+
 .leaflet-control-attribution {
   background: rgba(15, 23, 42, 0.8) !important;
   color: #94a3b8 !important;
 }
 
+html.light .leaflet-control-attribution {
+  background: rgba(255, 255, 255, 0.88) !important;
+  color: #475569 !important;
+}
+
 .leaflet-control-attribution a {
   color: #2dd4bf !important;
+}
+
+html.light .leaflet-control-attribution a {
+  color: #0f766e !important;
 }

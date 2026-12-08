@@ -130,13 +130,15 @@ test("all remaining tabs: User Supplies CRUD + Admin Overview/Map/Supplies/Light
   await page.getByRole("button", { name: /^Map$/i }).first().click();
   await expect(page.getByPlaceholder("Search map...")).toBeVisible();
 
-  await page.getByRole("button", { name: /^Supplies$/i }).first().click();
-  await expect(page.getByText(/Hyderabad Central Depot/i).first()).toBeVisible();
-
-  // Light theme toggle
+  // Light theme toggle on /admin/map
   await page.getByRole("button", { name: /^Light$/i }).click();
   await expect(page.locator("html")).toHaveClass(/light/);
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: path.join(SHOT_DIR, "admin-map-light.png") });
   await page.getByRole("button", { name: /^Dark$/i }).click();
+
+  await page.getByRole("button", { name: /^Supplies$/i }).first().click();
+  await expect(page.getByText(/Hyderabad Central Depot/i).first()).toBeVisible();
 
   // Demo mode start -> step -> banner -> reset
   await page.getByRole("button", { name: /^Settings$/i }).first().click();

@@ -21,17 +21,12 @@ import type {
   VehicleItem,
 } from "./types";
 
-const isViteDev =
-  typeof window !== "undefined" &&
-  (window.location.port === "5173" || window.location.port === "5174");
+export const API_BASE = "/api";
 
-export const API_BASE =
-  (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_URL ??
-  (isViteDev ? "http://127.0.0.1:8000" : "");
-
-export const WS_BASE = API_BASE
-  ? API_BASE.replace(/^http/, "ws")
-  : `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}`;
+export const WS_BASE =
+  typeof window !== "undefined"
+    ? `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/api`
+    : "/api";
 
 export const HELP_CATEGORIES = [
   { value: "drinking_water", label: "Water" },

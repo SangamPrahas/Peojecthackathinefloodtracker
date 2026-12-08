@@ -287,3 +287,32 @@ def test_chatbot_two_role_permissions_and_sse(world):
     assert w["u1"].delete("/chat/history").json()["cleared"] is True
     acts = [a["action"] for a in w["admin"].get("/audit?limit=100").json()]
     assert "chat.tool_call" in acts and s_u2["id"] != s_u1["id"]
+
+
+def test_api_prefix_routes(world):
+    w, c = world, world["client"]
+    assert c.get("/api/health").json() == {"ok": True}
+    tok = c.post("/api/auth/login", json={"email": "admin@x.in", "password": "password123"}).json()["access_token"]
+    h = {"Authorization": f"Bearer {tok}"}
+    assert c.get("/api/me", headers=h).json()["role"] == "admin"
+    assert c.get("/api/map/layers", headers=h).status_code == 200
+    assert w["u1"].post("/api/sos", json=dict(category="drinking_water", description="api prefix test", **HYD)).status_code == 201
+
+
+def test_concurrent_audit_hash_chain(world):
+    from concurrent.futures import ThreadPoolExecutor
+    from app.core import audit, verify_chain
+
+    def worker(i: int):
+        with SessionLocal() as db:
+            # Simulate prior SELECT inside transaction (like Depends(current_user))
+            db.query(m.User).first()
+            audit(db, None, f"concurrent.step_{i}", "test", i)
+            db.commit()
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(worker, range(12)))
+
+    with SessionLocal() as db:
+        ok, bad = verify_chain(db)
+        assert ok is True, f"Audit chain broke at record {bad}"

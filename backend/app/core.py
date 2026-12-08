@@ -1,8 +1,9 @@
-import os, hashlib, hmac, secrets, time, math, json, itertools
+import os, hashlib, hmac, secrets, time, math, json, itertools, threading
 from collections import deque, defaultdict
 from datetime import datetime, timedelta, timezone
 import jwt
 from fastapi import Depends, HTTPException, Header, Request
+from sqlalchemy import event, select
 from sqlalchemy.orm import Session
 from .db import get_db
 from . import models as m
@@ -150,15 +151,74 @@ def visible(e, u):
 
 
 # ---------- audit (append-only hash chain) ----------
+_bind_write_locks: dict[int, threading.Lock] = {}
+_bind_locks_guard = threading.Lock()
+
+
+def _get_bind_lock(bind) -> threading.Lock:
+    key = id(bind)
+    with _bind_locks_guard:
+        lk = _bind_write_locks.get(key)
+        if lk is None:
+            lk = threading.Lock()
+            _bind_write_locks[key] = lk
+        return lk
+
+
+def acquire_session_write_lock(db: Session) -> None:
+    if db.info.get("_write_lock") is None:
+        lk = _get_bind_lock(db.get_bind())
+        lk.acquire()
+        db.info["_write_lock"] = lk
+
+
+def release_session_write_lock(db: Session) -> None:
+    db.info.pop("_last_audit_hash", None)
+    lk = db.info.pop("_write_lock", None)
+    if lk is not None:
+        lk.release()
+
+
+@event.listens_for(Session, "before_flush")
+def _on_before_flush(session, flush_context, instances):
+    if session.new or session.dirty or session.deleted:
+        acquire_session_write_lock(session)
+
+
+@event.listens_for(Session, "after_commit")
+def _on_after_commit(session):
+    release_session_write_lock(session)
+
+
+@event.listens_for(Session, "after_soft_rollback")
+def _on_after_rollback(session, previous_transaction):
+    if not session.in_transaction():
+        release_session_write_lock(session)
+
+
+@event.listens_for(Session, "after_transaction_end")
+def _on_after_tx_end(session, transaction):
+    if not session.in_transaction():
+        release_session_write_lock(session)
+
+
 def audit(db, actor, action, entity, entity_id, **detail):
-    last = db.query(m.Audit).order_by(m.Audit.id.desc()).first()
-    prev = last.hash if last else "GENESIS"
+    acquire_session_write_lock(db)
+    prev = db.info.get("_last_audit_hash")
+    if prev is None:
+        with db.get_bind().connect() as conn:
+            row_prev = conn.execute(
+                select(m.Audit.hash).order_by(m.Audit.id.desc()).limit(1)
+            ).scalar()
+        prev = row_prev or "GENESIS"
     body = json.dumps({"actor": getattr(actor, "id", actor), "action": action, "entity": entity,
                        "entity_id": entity_id, "detail": detail,
                        "ts": datetime.now(timezone.utc).isoformat()}, sort_keys=True, default=str)
+    row_hash = hashlib.sha256((prev + body).encode()).hexdigest()
     db.add(m.Audit(actor_id=getattr(actor, "id", actor), action=action, entity=entity, entity_id=entity_id,
-                   body=body, prev_hash=prev, hash=hashlib.sha256((prev + body).encode()).hexdigest()))
+                   body=body, prev_hash=prev, hash=row_hash))
     db.flush()
+    db.info["_last_audit_hash"] = row_hash
 
 
 def verify_chain(db):
