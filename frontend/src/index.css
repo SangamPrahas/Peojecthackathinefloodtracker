@@ -10,7 +10,7 @@
   }
 
   html.light body {
-    background-color: #f1f5f9;
+    background-color: #f4f7fb;
     color: #0f172a;
   }
 
@@ -19,14 +19,14 @@
   }
 
   *:focus-visible {
-    outline: 2px solid #2dd4bf;
+    outline: 2px solid #2563eb;
     outline-offset: 2px;
   }
 }
 
-/* Light theme surface & contrast overrides */
+/* Executive Light Theme overrides */
 html.light .bg-\[\#0B1220\] {
-  background-color: #f1f5f9 !important;
+  background-color: #f4f7fb !important;
   color: #0f172a !important;
 }
 
@@ -34,13 +34,13 @@ html.light header,
 html.light nav {
   background-color: #ffffff !important;
   color: #0f172a !important;
-  border-color: #cbd5e1 !important;
+  border-color: #e2e8f0 !important;
 }
 
 html.light aside {
-  background-color: #f8fafc !important;
+  background-color: #ffffff !important;
   color: #0f172a !important;
-  border-color: #cbd5e1 !important;
+  border-color: #e2e8f0 !important;
 }
 
 html.light [class*="bg-slate-950"] {
@@ -51,11 +51,12 @@ html.light [class*="bg-slate-950"] {
 html.light [class*="bg-slate-900"] {
   background-color: #ffffff !important;
   color: #0f172a !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
 html.light [class*="bg-slate-800"],
 html.light [class*="bg-slate-700"] {
-  background-color: #e2e8f0 !important;
+  background-color: #f1f5f9 !important;
   color: #0f172a !important;
 }
 
@@ -64,9 +65,9 @@ html.light [class*="bg-cyan-500/20"],
 html.light [class*="bg-teal-950"],
 html.light [class*="bg-cyan-950"],
 html.light [class*="bg-cyan-900"] {
-  background-color: #ccfbf1 !important;
-  color: #115e59 !important;
-  border-color: #5eead4 !important;
+  background-color: #eff6ff !important;
+  color: #1d4ed8 !important;
+  border-color: #bfdbfe !important;
 }
 
 html.light [class*="bg-sky-500/1"] {
@@ -81,34 +82,34 @@ html.light [class*="bg-violet-500/1"] {
 
 html.light [class*="bg-emerald-500/1"],
 html.light [class*="bg-emerald-500/2"] {
-  background-color: #d1fae5 !important;
-  color: #065f46 !important;
+  background-color: #ecfdf5 !important;
+  color: #047857 !important;
 }
 
 html.light [class*="bg-amber-500/1"],
 html.light [class*="bg-amber-500/2"] {
-  background-color: #fef3c7 !important;
-  color: #92400e !important;
+  background-color: #fffbeb !important;
+  color: #b45309 !important;
 }
 
 html.light [class*="bg-orange-500/1"],
 html.light [class*="bg-orange-500/2"],
 html.light [class*="bg-orange-500/3"] {
-  background-color: #ffedd5 !important;
-  color: #9a3412 !important;
+  background-color: #fff7ed !important;
+  color: #c2410c !important;
 }
 
 html.light [class*="bg-rose-500/1"],
 html.light [class*="bg-rose-500/2"],
 html.light [class*="bg-rose-500/3"],
 html.light [class*="bg-rose-950"] {
-  background-color: #ffe4e6 !important;
-  color: #9f1239 !important;
+  background-color: #fff1f2 !important;
+  color: #be123c !important;
 }
 
 html.light [class*="border-slate-800"],
 html.light [class*="border-slate-700"] {
-  border-color: #cbd5e1 !important;
+  border-color: #e2e8f0 !important;
 }
 
 html.light .text-white,
@@ -120,14 +121,15 @@ html.light .text-slate-200 {
 html.light .text-slate-300,
 html.light .text-slate-400,
 html.light .text-slate-500 {
-  color: #475569 !important;
+  color: #64748b !important;
 }
 
 html.light .text-teal-200,
 html.light .text-teal-300,
+html.light .text-teal-400,
 html.light .text-cyan-200,
 html.light .text-cyan-300 {
-  color: #115e59 !important;
+  color: #1d4ed8 !important;
 }
 
 html.light .text-sky-200,
@@ -142,27 +144,29 @@ html.light .text-violet-300 {
 
 html.light .text-emerald-200,
 html.light .text-emerald-300 {
-  color: #065f46 !important;
+  color: #047857 !important;
 }
 
 html.light .text-amber-200,
 html.light .text-amber-300 {
-  color: #92400e !important;
+  color: #b45309 !important;
 }
 
 html.light .text-orange-200,
 html.light .text-orange-300 {
-  color: #9a3412 !important;
+  color: #c2410c !important;
 }
 
 html.light .text-rose-100,
 html.light .text-rose-200,
 html.light .text-rose-300 {
-  color: #9f1239 !important;
+  color: #be123c !important;
 }
 
 html.light .bg-teal-500,
 html.light .bg-teal-500 *,
+html.light .bg-blue-600,
+html.light .bg-blue-600 *,
 html.light .bg-rose-600,
 html.light .bg-rose-600 *,
 html.light .bg-rose-500,
@@ -171,7 +175,24 @@ html.light .bg-rose-500 * {
 }
 
 html.light .bg-teal-500 {
-  background-color: #0d9488 !important;
+  background-color: #2563eb !important;
+  border-color: #1d4ed8 !important;
+}
+
+html.light .bg-teal-500:hover {
+  background-color: #1d4ed8 !important;
+}
+
+/* Floating Ask pill button alignment across themes */
+button.fixed.bottom-5.right-5 {
+  background-color: #2563eb !important;
+  color: #ffffff !important;
+  border-radius: 9999px !important;
+  box-shadow: 0 10px 24px rgba(37, 99, 235, 0.35) !important;
+}
+
+button.fixed.bottom-5.right-5 * {
+  color: #ffffff !important;
 }
 
 html.light input,
@@ -227,5 +248,5 @@ html.light .leaflet-control-attribution {
 }
 
 html.light .leaflet-control-attribution a {
-  color: #0f766e !important;
+  color: #1d4ed8 !important;
 }

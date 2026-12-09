@@ -1,9 +1,26 @@
 import { useEffect, useState } from "react";
-import { Eye, Play, ShieldCheck } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  Eye,
+  Flame,
+  MapPin,
+  Package,
+  Play,
+  Send,
+  ShieldCheck,
+  Truck,
+  Users,
+} from "lucide-react";
 import {
   Bar,
   BarChart,
   CartesianGrid,
+  Cell,
+  Legend,
+  Pie,
+  PieChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -24,6 +41,7 @@ import { formatAge, t } from "../i18n";
 import { useAppStore } from "../store";
 import type {
   AdminUserRow,
+  AgentTaskRow,
   AllocationItem,
   AppMode,
   AuditRow,
@@ -81,6 +99,7 @@ export function AdminView({
   const [users, setUsers] = useState<AdminUserRow[]>([]);
   const [auditRows, setAuditRows] = useState<AuditRow[]>([]);
   const [auditValid, setAuditValid] = useState<boolean | null>(null);
+  const [agentTasks, setAgentTasks] = useState<AgentTaskRow[]>([]);
   const [deliveryAlerts, setDeliveryAlerts] = useState<NotificationItem[]>([]);
 
   // Requests filters & detail drawer
@@ -134,6 +153,16 @@ export function AdminView({
       setAllocs(al);
       setMissions(mi);
 
+      if (tab === "overview") {
+        const [au, av, at] = await Promise.all([
+          api.auditLog(8),
+          api.auditVerify(),
+          api.agentTasks().catch(() => [] as AgentTaskRow[]),
+        ]);
+        setAuditRows(au);
+        setAuditValid(av.valid);
+        setAgentTasks(at);
+      }
       if (tab === "deliveries") {
         const notes = await api.notifications();
         setDeliveryAlerts(
@@ -317,104 +346,402 @@ export function AdminView({
     : null;
   const reqAllocs = activeReq ? allocs.filter((a) => a.sos_id === activeReq.id) : [];
 
+  const totalAvailableUnits = Object.values(dash?.available_stock ?? {}).reduce(
+    (sum, v) => sum + Number(v || 0),
+    0
+  );
+  const availVehicles = vehicles.filter((v) => v.available).length;
+  const pendingApprovalCount = pendingAllocs.length + pendingSupplies.length;
+
+  const stockChartData = (() => {
+    const byCat: Record<string, { name: string; available: number; reserved: number }> = {};
+    for (const s of supplies) {
+      const key = s.category.toUpperCase();
+      if (!byCat[key]) byCat[key] = { name: key, available: 0, reserved: 0 };
+      byCat[key].available += Number(s.available || 0);
+      byCat[key].reserved += Number(s.reserved || 0);
+    }
+    const list = Object.values(byCat);
+    if (list.length > 0) return list;
+    return Object.entries(dash?.available_stock ?? {}).map(([k, v]) => ({
+      name: k.toUpperCase(),
+      available: Number(v || 0),
+      reserved: 0,
+    }));
+  })();
+
+  const deliveryBreakdown = [
+    {
+      name: "Assigned",
+      value: missions.filter((m) => ["ASSIGNED", "ACCEPTED"].includes(m.status)).length,
+      color: "#2563eb",
+    },
+    {
+      name: "In Transit",
+      value: missions.filter((m) => ["IN_TRANSIT", "ARRIVED"].includes(m.status)).length,
+      color: "#0d9488",
+    },
+    {
+      name: "Completed",
+      value: missions.filter((m) => ["VERIFIED", "COMPLETED"].includes(m.status)).length,
+      color: "#10b981",
+    },
+  ];
+  const nonZeroDelivery = deliveryBreakdown.filter((d) => d.value > 0);
+  const recentFeedReqs = [...requests]
+    .sort((a, b) => (b.priority_score ?? 0) - (a.priority_score ?? 0) || b.id - a.id)
+    .slice(0, 5);
+
   return (
     <div className="space-y-5">
       {/* OVERVIEW TAB */}
       {tab === "overview" && (
         <div className="space-y-5">
+          {/* Executive Hero Card */}
+          <div className="rounded-xl border border-slate-800 bg-slate-900 p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+            <div className="space-y-1">
+              <div className="text-[11px] font-semibold tracking-wider uppercase text-emerald-300">
+                Active Situation Command
+              </div>
+              <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                <span className="italic font-serif font-normal mr-1.5">Coordinated</span>
+                Emergency Operations
+              </h1>
+              <p className="text-xs text-slate-400">
+                Real-time telemetry across help requests, supply stock, fleet dispatch, and approvals.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => onChangeTab("requests")}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+              >
+                <span>Requests</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeTab("map")}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+              >
+                <MapPin className="w-3.5 h-3.5" />
+                <span>Live Ops Map</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const el = document.getElementById("admin-approvals-card");
+                  if (el) el.scrollIntoView({ behavior: "smooth" });
+                  else onChangeTab("requests");
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white cursor-pointer"
+              >
+                <span>Approval Center ({pendingApprovalCount})</span>
+              </button>
+            </div>
+          </div>
+
+          {/* 8 KPI Cards (2x4 Grid) */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="rounded-xl border border-slate-800 bg-slate-900/75 p-4">
-              <div className="text-xs text-slate-400">Open requests</div>
-              <div className="text-2xl font-mono font-bold text-teal-300 mt-1">
+            <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+              <div className="flex items-center justify-between text-xs text-slate-400">
+                <span>Open requests</span>
+                <AlertTriangle className="w-4 h-4 text-teal-400" />
+              </div>
+              <div className="text-2xl font-mono font-bold text-white mt-2">
                 {dash?.sos_open ?? 0}
               </div>
             </div>
-            <div className="rounded-xl border border-slate-800 bg-slate-900/75 p-4">
-              <div className="text-xs text-slate-400">Critical</div>
-              <div className="text-2xl font-mono font-bold text-rose-400 mt-1">
+
+            <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+              <div className="flex items-center justify-between text-xs text-slate-400">
+                <span>Affected population</span>
+                <Users className="w-4 h-4 text-amber-300" />
+              </div>
+              <div className="text-2xl font-mono font-bold text-white mt-2">
+                {(dash?.affected_people_open ?? 0).toLocaleString()}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+              <div className="flex items-center justify-between text-xs text-slate-400">
+                <span>Critical emergencies</span>
+                <Flame className="w-4 h-4 text-rose-300" />
+              </div>
+              <div className="text-2xl font-mono font-bold text-rose-300 mt-2">
                 {dash?.sos_critical ?? 0}
               </div>
             </div>
-            <div className="rounded-xl border border-slate-800 bg-slate-900/75 p-4">
-              <div className="text-xs text-slate-400">Supplies low</div>
-              <div className="text-2xl font-mono font-bold text-amber-300 mt-1">
-                {lowSupplies.length}
+
+            <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+              <div className="flex items-center justify-between text-xs text-slate-400">
+                <span>Available supplies</span>
+                <Package className="w-4 h-4 text-emerald-300" />
+              </div>
+              <div className="text-2xl font-mono font-bold text-white mt-2">
+                {totalAvailableUnits.toLocaleString()}
               </div>
             </div>
-            <div className="rounded-xl border border-slate-800 bg-slate-900/75 p-4">
-              <div className="text-xs text-slate-400">Active deliveries</div>
-              <div className="text-2xl font-mono font-bold text-emerald-300 mt-1">
+
+            <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+              <div className="flex items-center justify-between text-xs text-slate-400">
+                <span>Vehicles available</span>
+                <Truck className="w-4 h-4 text-sky-300" />
+              </div>
+              <div className="text-2xl font-mono font-bold text-white mt-2">
+                {availVehicles} <span className="text-sm font-normal text-slate-400">/ {vehicles.length}</span>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+              <div className="flex items-center justify-between text-xs text-slate-400">
+                <span>Pending approvals</span>
+                <CheckCircle2 className="w-4 h-4 text-amber-300" />
+              </div>
+              <div className="text-2xl font-mono font-bold text-white mt-2">
+                {pendingApprovalCount}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+              <div className="flex items-center justify-between text-xs text-slate-400">
+                <span>Active deliveries</span>
+                <Send className="w-4 h-4 text-emerald-300" />
+              </div>
+              <div className="text-2xl font-mono font-bold text-emerald-300 mt-2">
                 {dash?.active_missions ?? 0}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+              <div className="flex items-center justify-between text-xs text-slate-400">
+                <span>Low stock alerts</span>
+                <AlertTriangle className="w-4 h-4 text-rose-300" />
+              </div>
+              <div className="text-2xl font-mono font-bold text-white mt-2">
+                {lowSupplies.length}
               </div>
             </div>
           </div>
 
-          {Object.keys(dash?.available_stock ?? {}).length > 0 && (
-            <div className="rounded-xl border border-slate-800 bg-slate-900/75 p-4">
-              <div className="text-sm font-semibold text-white mb-2">Available supplies</div>
-              <div className="h-44 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart
-                    data={Object.entries(dash?.available_stock ?? {}).map(([name, units]) => ({
-                      name,
-                      units,
-                    }))}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                    <XAxis dataKey="name" tick={{ fill: "#94a3b8", fontSize: 11 }} />
-                    <YAxis tick={{ fill: "#94a3b8", fontSize: 11 }} />
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: "#0f172a",
-                        borderColor: "#334155",
-                        borderRadius: "8px",
-                        fontSize: "12px",
-                      }}
-                    />
-                    <Bar dataKey="units" fill="#14b8a6" radius={[6, 6, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
+          {/* 3-Column Middle Analytics & Live Map Row */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            <div className="xl:col-span-5 rounded-xl border border-slate-800 bg-slate-900 p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-white">Live Tactical Sector Map</h2>
+                  <p className="text-[11px] text-slate-400">
+                    {requests.length} requests ({criticalReqs.length} critical) · {supplies.filter((s) => s.verified).length} verified depots
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onChangeTab("map")}
+                  className="text-xs font-medium text-teal-300 hover:underline cursor-pointer shrink-0"
+                >
+                  Full Map →
+                </button>
+              </div>
+              <TacticalMap
+                sosItems={requests}
+                inventoryItems={supplies}
+                vehicles={vehicles}
+                closures={closures}
+                responders={responders}
+                missions={missions}
+                heightClass="h-60"
+                showControls={false}
+                showLayerToggles={false}
+                showLegend={false}
+                onSelectSos={(s) => {
+                  setSelectedReq(s);
+                  onChangeTab("requests");
+                }}
+              />
+            </div>
+
+            <div className="xl:col-span-4 rounded-xl border border-slate-800 bg-slate-900 p-4 flex flex-col justify-between">
+              <div>
+                <h2 className="text-sm font-semibold text-white">Resource Stock & Reservations</h2>
+                <p className="text-[11px] text-slate-400 mb-2">Available vs Reserved by supply category</p>
+              </div>
+              {stockChartData.length === 0 ? (
+                <EmptyState
+                  title="No supplies listed yet."
+                  description="Verify or add supply stock in Supplies."
+                />
+              ) : (
+                <div className="h-56 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={stockChartData}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                      <XAxis dataKey="name" tick={{ fill: "#64748b", fontSize: 10 }} />
+                      <YAxis tick={{ fill: "#64748b", fontSize: 10 }} />
+                      <Tooltip
+                        contentStyle={{
+                          borderRadius: "8px",
+                          fontSize: "12px",
+                        }}
+                      />
+                      <Legend wrapperStyle={{ fontSize: "11px" }} />
+                      <Bar dataKey="available" name="Available" fill="#2563eb" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                      <Bar dataKey="reserved" name="Reserved" fill="#0d9488" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+            </div>
+
+            <div className="xl:col-span-3 rounded-xl border border-slate-800 bg-slate-900 p-4 flex flex-col justify-between">
+              <div>
+                <h2 className="text-sm font-semibold text-white">Delivery Progress</h2>
+                <p className="text-[11px] text-slate-400 mb-2">Dispatch & fulfillment state</p>
+              </div>
+              {nonZeroDelivery.length === 0 ? (
+                <div className="h-44 flex items-center justify-center text-xs text-slate-400 text-center px-3">
+                  No deliveries assigned yet.
+                </div>
+              ) : (
+                <div className="h-44 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie
+                        data={nonZeroDelivery}
+                        dataKey="value"
+                        nameKey="name"
+                        innerRadius={38}
+                        outerRadius={62}
+                        paddingAngle={3}
+                        isAnimationActive={false}
+                      >
+                        {nonZeroDelivery.map((entry) => (
+                          <Cell key={entry.name} fill={entry.color} />
+                        ))}
+                      </Pie>
+                      <Tooltip />
+                    </PieChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+              <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-slate-800 text-center text-[11px]">
+                {deliveryBreakdown.map((d) => (
+                  <div key={d.name}>
+                    <div className="font-mono font-bold text-white">{d.value}</div>
+                    <div className="text-slate-400 truncate">{d.name}</div>
+                  </div>
+                ))}
               </div>
             </div>
-          )}
+          </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {/* Newest Critical Requests */}
-            <div className="rounded-xl border border-slate-800 bg-slate-900/75 p-4 space-y-3">
+          {/* 3-Column Bottom Activity & Approvals Row */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            {/* Request Activity Feed */}
+            <div className="rounded-xl border border-slate-800 bg-slate-900 p-4 space-y-3">
               <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-white">Critical requests</h2>
+                <div>
+                  <h2 className="text-sm font-semibold text-white">Request Activity Feed</h2>
+                  <p className="text-[11px] text-slate-400">Select any request to review or orchestrate</p>
+                </div>
                 <button
                   type="button"
                   onClick={() => onChangeTab("requests")}
-                  className="text-xs text-teal-300 hover:underline cursor-pointer"
+                  className="text-xs text-teal-300 hover:underline cursor-pointer shrink-0"
                 >
-                  Open Requests
+                  View all
                 </button>
               </div>
-              {criticalReqs.length === 0 ? (
+              {recentFeedReqs.length === 0 ? (
                 <EmptyState
-                  title="No critical requests right now."
-                  description="Open the Requests tab to review incoming requests."
+                  title="No requests right now."
+                  description="Incoming help requests will appear here."
                 />
               ) : (
                 <div className="space-y-2">
-                  {criticalReqs.slice(0, 5).map((r) => (
+                  {recentFeedReqs.map((r) => (
                     <div
                       key={r.id}
                       onClick={() => {
                         setSelectedReq(r);
                         onChangeTab("requests");
                       }}
-                      className="rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs flex items-center justify-between gap-2 cursor-pointer hover:border-teal-500/50"
+                      className="rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs space-y-1.5 cursor-pointer hover:border-teal-500/50"
                     >
-                      <div>
-                        <div className="font-semibold text-white">
-                          #{r.id} · {formatCategory(r.category)} ({r.people} people)
-                        </div>
-                        <div className="text-slate-400 line-clamp-1">{r.description}</div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-semibold text-teal-300">
+                          REQ-{r.id} · {formatCategory(r.category)}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${priorityBadgeClass(r.priority_label)}`}>
+                          {r.priority_label ?? "NEW"}
+                        </span>
                       </div>
-                      <span className="px-2 py-0.5 rounded border text-[10px] font-semibold bg-rose-500/20 text-rose-300 border-rose-500/40">
-                        CRITICAL
+                      <div className="text-white font-medium line-clamp-1">{r.description}</div>
+                      <div className="flex items-center justify-between text-[11px] text-slate-400">
+                        <span>People: {r.people}</span>
+                        <span className={`px-1.5 py-0.5 rounded border text-[10px] ${statusBadgeClass(r.status)}`}>
+                          {plainRequestStatus(r.status)}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Agent Execution & Audit Feed */}
+            <div className="rounded-xl border border-slate-800 bg-slate-900 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-white">Recent Audit & Agent Activity</h2>
+                  <p className="text-[11px] text-slate-400">Immutable operational governance log</p>
+                </div>
+                {auditValid !== null && (
+                  <span
+                    className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold shrink-0 ${
+                      auditValid
+                        ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+                        : "bg-rose-500/15 text-rose-300 border-rose-500/40"
+                    }`}
+                  >
+                    {auditValid ? "Chain valid" : "Chain alert"}
+                  </span>
+                )}
+              </div>
+
+              {agentTasks.length > 0 && (
+                <div className="rounded-lg border border-slate-800 bg-slate-950 p-2.5 text-xs flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-mono font-semibold text-white truncate">
+                      {agentTasks[0].agent}
+                    </div>
+                    <div className="text-[11px] text-slate-400 truncate">
+                      {agentTasks[0].input || "Orchestration pipeline"}
+                    </div>
+                  </div>
+                  <span className="px-2 py-0.5 rounded border text-[10px] font-semibold bg-amber-500/15 text-amber-300 border-amber-500/40 shrink-0">
+                    {agentTasks[0].status} · {agentTasks[0].duration_ms ?? 0}ms
+                  </span>
+                </div>
+              )}
+
+              {auditRows.length === 0 ? (
+                <div className="text-xs text-slate-400 py-6 text-center">No audit entries recorded yet.</div>
+              ) : (
+                <div className="space-y-1.5">
+                  {auditRows.slice(0, 5).map((a) => (
+                    <div
+                      key={a.id}
+                      className="rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-mono font-semibold text-amber-300 truncate">{a.action}</div>
+                        <div className="text-[11px] text-slate-400">
+                          {a.entity} {a.entity_id ? `#${a.entity_id}` : ""}
+                        </div>
+                      </div>
+                      <span className="font-mono text-[10px] text-slate-400 shrink-0">
+                        #{a.id} · {a.hash.slice(0, 8)}
                       </span>
                     </div>
                   ))}
@@ -423,8 +750,11 @@ export function AdminView({
             </div>
 
             {/* Needs Your Approval */}
-            <div className="rounded-xl border border-slate-800 bg-slate-900/75 p-4 space-y-3">
-              <h2 className="text-sm font-semibold text-white">Needs your approval</h2>
+            <div id="admin-approvals-card" className="rounded-xl border border-slate-800 bg-slate-900 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-white">Needs your approval</h2>
+                <span className="text-[11px] font-mono text-slate-400">{pendingApprovalCount} pending</span>
+              </div>
               {pendingAllocs.length === 0 && pendingSupplies.length === 0 ? (
                 <EmptyState
                   title="Nothing waiting for approval."

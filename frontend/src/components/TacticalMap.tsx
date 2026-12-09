@@ -222,14 +222,23 @@ export function TacticalMap({
       }
     }
 
-    // SOS markers
+    // SOS markers with sector rings
     if (layers.sos) {
       for (const s of sosItems) {
         if (q && !(s.category + s.description + String(s.id)).toLowerCase().includes(q)) continue;
         const col = sosColor(s);
         const isSel = selectedSosId === s.id;
+        if (s.status !== "CANCELLED") {
+          L.circle([s.lat, s.lon], {
+            radius: s.priority_label === "CRITICAL" ? 1800 : 1200,
+            color: col,
+            weight: 1.5,
+            fillColor: col,
+            fillOpacity: 0.14,
+          }).addTo(group);
+        }
         const m = L.circleMarker([s.lat, s.lon], {
-          radius: isSel ? 11 : 8,
+          radius: isSel ? 11 : 7,
           color: isSel ? "#ffffff" : "#0f172a",
           weight: isSel ? 3 : 2,
           fillColor: col,

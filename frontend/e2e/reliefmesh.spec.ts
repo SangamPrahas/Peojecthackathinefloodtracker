@@ -115,6 +115,10 @@ test("all remaining tabs: User Supplies CRUD + Admin Overview/Map/Supplies/Light
 
   // User offers and removes a supply
   await signInAs(page, "user@reliefmesh.local", "DemoPass123!");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.getByText("My open requests")).toBeVisible();
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: path.join(SHOT_DIR, "user-dash-desktop.png") });
   await page.getByRole("button", { name: /^Supplies$/i }).first().click();
   await page.getByPlaceholder("Item name").fill("E2E Blankets");
   await page.getByRole("button", { name: /Add Supply/i }).click();
@@ -122,20 +126,24 @@ test("all remaining tabs: User Supplies CRUD + Admin Overview/Map/Supplies/Light
   await page.getByRole("button", { name: /Remove/i }).first().click();
   await page.getByRole("button", { name: /Sign Out/i }).click();
 
-  // Admin Overview + Recharts + Map + Supplies + Light Theme + Demo Mode
+  // Admin Overview + Recharts + Map + Supplies + Theme Toggle + Demo Mode
   await signInAs(page, "admin@reliefmesh.local", "AdminPass123!");
   await expect(page.getByText("Open requests", { exact: true })).toBeVisible();
   await expect(page.getByText("Available supplies")).toBeVisible();
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: path.join(SHOT_DIR, "admin-overview-desktop.png") });
 
   await page.getByRole("button", { name: /^Map$/i }).first().click();
   await expect(page.getByPlaceholder("Search map...")).toBeVisible();
 
-  // Light theme toggle on /admin/map
-  await page.getByRole("button", { name: /^Light$/i }).click();
+  // Dark/Light theme toggle on /admin/map (Light is default)
   await expect(page.locator("html")).toHaveClass(/light/);
   await page.waitForTimeout(200);
   await page.screenshot({ path: path.join(SHOT_DIR, "admin-map-light.png") });
   await page.getByRole("button", { name: /^Dark$/i }).click();
+  await expect(page.locator("html")).toHaveClass(/dark/);
+  await page.getByRole("button", { name: /^Light$/i }).click();
+  await expect(page.locator("html")).toHaveClass(/light/);
 
   await page.getByRole("button", { name: /^Supplies$/i }).first().click();
   await expect(page.getByText(/Hyderabad Central Depot/i).first()).toBeVisible();

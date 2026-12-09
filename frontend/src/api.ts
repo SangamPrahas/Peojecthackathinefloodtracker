@@ -427,6 +427,7 @@ export const api = {
   auditLog: (limit = 100) => apiFetch<AuditRow[]>(`/audit?limit=${limit}`),
   auditVerify: () =>
     apiFetch<{ valid: boolean; first_bad_record: number | null }>("/audit/verify"),
+  agentTasks: () => apiFetch<import("./types").AgentTaskRow[]>("/agents/tasks"),
 
   chatHistory: () => apiFetch<ChatMessageItem[]>("/chat/history"),
   clearChatHistory: () => apiFetch<{ cleared: boolean }>("/chat/history", { method: "DELETE" }),

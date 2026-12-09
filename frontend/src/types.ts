@@ -290,6 +290,19 @@ export interface AuditRow {
   hash: string;
 }
 
+export interface AgentTaskRow {
+  task_id: string;
+  agent: string;
+  status: string;
+  confidence: number | null;
+  warnings: string[];
+  requires_approval: boolean;
+  attempts: number;
+  duration_ms: number | null;
+  error: string | null;
+  input: string | null;
+}
+
 export interface SimLogEntry {
   at: string;
   msg: string;

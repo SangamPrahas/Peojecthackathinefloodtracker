@@ -34,9 +34,9 @@ interface AppStore {
 
 const savedTheme = ((): ThemeMode => {
   try {
-    return localStorage.getItem("rm_theme") === "light" ? "light" : "dark";
+    return localStorage.getItem("rm_theme") === "dark" ? "dark" : "light";
   } catch {
-    return "dark";
+    return "light";
   }
 })();
 

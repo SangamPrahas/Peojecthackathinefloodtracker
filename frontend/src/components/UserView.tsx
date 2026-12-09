@@ -1,5 +1,25 @@
 import { useEffect, useState } from "react";
-import { LocateFixed, MapPin, Send, Trash2, Upload } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  LocateFixed,
+  MapPin,
+  Package,
+  Send,
+  Trash2,
+  Truck,
+  Upload,
+} from "lucide-react";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 import {
   api,
   formatCategory,
@@ -39,6 +59,7 @@ export function UserView({
   const [loading, setLoading] = useState(true);
   const [requests, setRequests] = useState<SosItem[]>([]);
   const [supplies, setSupplies] = useState<InventoryItem[]>([]);
+  const [regionalSupplies, setRegionalSupplies] = useState<InventoryItem[]>([]);
   const [tasks, setTasks] = useState<MissionItem[]>([]);
 
   // Help form
@@ -66,13 +87,15 @@ export function UserView({
 
   const load = async () => {
     try {
-      const [r, s, m] = await Promise.all([
+      const [r, s, m, layers] = await Promise.all([
         api.mySos(),
         api.listInventory("live"),
         api.listMissions("live"),
+        api.mapLayers("live").catch(() => null),
       ]);
       setRequests(r);
       setSupplies(s);
+      setRegionalSupplies(layers ? layers.inventory : s);
       setTasks(m);
       onTasksChange(m.length > 0);
     } catch (e) {
@@ -293,128 +316,363 @@ export function UserView({
     );
   }
 
+  const userOpenRequests = requests.filter((r) => !["RESOLVED", "CANCELLED"].includes(r.status));
+  const userInProgress = requests.filter((r) => ["ASSIGNED", "IN_PROGRESS"].includes(r.status));
+  const verifiedSupplies = (regionalSupplies.length > 0 ? regionalSupplies : supplies).filter(
+    (s) => s.verified
+  );
+  const activeTasksCount = tasks.filter((tk) => ACTIVE_TASK_STATUSES.includes(tk.status)).length;
+  const userSupplyChart = Object.values(
+    verifiedSupplies.reduce<Record<string, { name: string; available: number }>>((acc, s) => {
+      const k = s.category.toUpperCase();
+      if (!acc[k]) acc[k] = { name: k, available: 0 };
+      acc[k].available += Number(s.available || 0);
+      return acc;
+    }, {})
+  );
+
   return (
     <div className="space-y-5">
-      {/* HELP TAB */}
+      {/* HELP TAB / USER DASHBOARD */}
       {tab === "help" && (
-        <div className="max-w-3xl mx-auto rounded-xl border border-slate-800 bg-slate-900/75 p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base font-semibold text-white">{t(lang, "submitRequest")}</h2>
+        <div className="space-y-5">
+          {/* Executive Hero Banner */}
+          <div className="rounded-xl border border-slate-800 bg-slate-900 p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+            <div className="space-y-1">
+              <div className="text-[11px] font-semibold tracking-wider uppercase text-emerald-300">
+                User Relief Portal
+              </div>
+              <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                <span className="italic font-serif font-normal mr-1.5">Coordinated</span>
+                Emergency Help &amp; Aid
+              </h1>
               <p className="text-xs text-slate-400">
-                Tell us what you need and tap the map to mark your location.
+                Request water, food, medical aid, or rescue, inspect verified depots, and track deliveries.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => pickBrowserLocation("help")}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-teal-300 cursor-pointer"
-            >
-              <LocateFixed className="w-3.5 h-3.5" /> {t(lang, "useMyLocation")}
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => onChangeTab("requests")}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+              >
+                <span>My Requests ({requests.length})</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeTab("supplies")}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+              >
+                <Package className="w-3.5 h-3.5" />
+                <span>Offer Supplies</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (tasks.length > 0) onChangeTab("tasks");
+                  else document.getElementById("user-help-form")?.scrollIntoView({ behavior: "smooth" });
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white cursor-pointer"
+              >
+                <span>{tasks.length > 0 ? `Assigned Tasks (${tasks.length})` : "New Help Form"}</span>
+              </button>
+            </div>
           </div>
 
-          <TacticalMap
-            pickLocation={{ lat, lon }}
-            onPickLocation={(la, lo) => {
-              setLat(la);
-              setLon(lo);
-            }}
-            center={[lat, lon]}
-            zoom={11}
-            heightClass="h-52"
-            showControls={false}
-            showLegend={false}
-          />
-
-          <form onSubmit={submitHelp} className="space-y-3.5">
-            <div>
-              <label className="block text-xs text-slate-300 mb-1.5">What do you need?</label>
-              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
-                {HELP_CATEGORIES.map((c) => (
-                  <button
-                    key={c.value}
-                    type="button"
-                    onClick={() => setCategory(c.value)}
-                    className={`py-2 px-2 rounded-lg border text-xs font-medium cursor-pointer ${
-                      category === c.value
-                        ? "bg-teal-500 text-slate-950 border-teal-400 font-semibold"
-                        : "bg-slate-950 border-slate-800 text-slate-300"
-                    }`}
-                  >
-                    {c.label}
-                  </button>
-                ))}
+          {/* 4 KPI Stat Cards */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+              <div className="flex items-center justify-between text-xs text-slate-400">
+                <span>My open requests</span>
+                <AlertTriangle className="w-4 h-4 text-teal-400" />
+              </div>
+              <div className="text-2xl font-mono font-bold text-white mt-2">
+                {userOpenRequests.length}
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs text-slate-300 mb-1">People affected</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={10000}
-                  value={people}
-                  onChange={(e) => setPeople(Number(e.target.value))}
-                  className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm font-mono"
-                />
+            <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+              <div className="flex items-center justify-between text-xs text-slate-400">
+                <span>On the way</span>
+                <Truck className="w-4 h-4 text-sky-300" />
               </div>
-              <div>
-                <label className="block text-xs text-slate-300 mb-1">Latitude</label>
-                <input
-                  type="number"
-                  step="0.00001"
-                  value={lat}
-                  onChange={(e) => setLat(Number(e.target.value))}
-                  className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs font-mono"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-slate-300 mb-1">Longitude</label>
-                <input
-                  type="number"
-                  step="0.00001"
-                  value={lon}
-                  onChange={(e) => setLon(Number(e.target.value))}
-                  className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs font-mono"
-                />
+              <div className="text-2xl font-mono font-bold text-white mt-2">
+                {userInProgress.length}
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs text-slate-300 mb-1">Short description</label>
-              <textarea
-                required
-                minLength={3}
-                rows={3}
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder="Describe what happened and any urgent medical needs."
-                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm"
+            <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+              <div className="flex items-center justify-between text-xs text-slate-400">
+                <span>Verified supplies</span>
+                <CheckCircle2 className="w-4 h-4 text-emerald-300" />
+              </div>
+              <div className="text-2xl font-mono font-bold text-emerald-300 mt-2">
+                {verifiedSupplies.length}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+              <div className="flex items-center justify-between text-xs text-slate-400">
+                <span>Assigned tasks</span>
+                <Send className="w-4 h-4 text-amber-300" />
+              </div>
+              <div className="text-2xl font-mono font-bold text-white mt-2">
+                {activeTasksCount}
+              </div>
+            </div>
+          </div>
+
+          {/* Middle Split Row: Live Sector Map + Request Help Form */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            <div className="xl:col-span-5 rounded-xl border border-slate-800 bg-slate-900 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-white">Live Sector &amp; Supply Map</h2>
+                  <p className="text-[11px] text-slate-400">
+                    Tap map to mark location · {verifiedSupplies.length} verified depots
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => pickBrowserLocation("help")}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-teal-300 cursor-pointer shrink-0"
+                >
+                  <LocateFixed className="w-3.5 h-3.5" /> {t(lang, "useMyLocation")}
+                </button>
+              </div>
+
+              <TacticalMap
+                pickLocation={{ lat, lon }}
+                onPickLocation={(la, lo) => {
+                  setLat(la);
+                  setLon(lo);
+                }}
+                sosItems={requests}
+                inventoryItems={verifiedSupplies}
+                center={[lat, lon]}
+                zoom={11}
+                heightClass="h-72"
+                showControls={true}
+                showLayerToggles={false}
+                showLegend={true}
               />
             </div>
 
-            <label className="flex items-center gap-2 rounded-lg border border-dashed border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-300 cursor-pointer">
-              <Upload className="w-4 h-4 text-teal-400" />
-              <span>{photoFile ? photoFile.name : "Add optional photo (PNG/JPEG/WebP)"}</span>
-              <input
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
-                className="hidden"
-                onChange={(e) => setPhotoFile(e.target.files?.[0] ?? null)}
-              />
-            </label>
-
-            <button
-              type="submit"
-              disabled={submitting}
-              className="w-full py-2.5 rounded-lg bg-teal-500 hover:bg-teal-400 disabled:opacity-50 text-slate-950 font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+            <div
+              id="user-help-form"
+              className="xl:col-span-7 rounded-xl border border-slate-800 bg-slate-900 p-5 space-y-4"
             >
-              <Send className="w-4 h-4" />
-              {submitting ? "Sending..." : t(lang, "submitRequest")}
-            </button>
-          </form>
+              <div>
+                <h2 className="text-base font-semibold text-white">{t(lang, "submitRequest")}</h2>
+                <p className="text-xs text-slate-400">
+                  Choose what you need, confirm people affected, and submit.
+                </p>
+              </div>
+
+              <form onSubmit={submitHelp} className="space-y-3.5">
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1.5">What do you need?</label>
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                    {HELP_CATEGORIES.map((c) => (
+                      <button
+                        key={c.value}
+                        type="button"
+                        onClick={() => setCategory(c.value)}
+                        className={`py-2 px-2 rounded-lg border text-xs font-medium cursor-pointer ${
+                          category === c.value
+                            ? "bg-teal-500 text-slate-950 border-teal-400 font-semibold"
+                            : "bg-slate-950 border-slate-800 text-slate-300"
+                        }`}
+                      >
+                        {c.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs text-slate-300 mb-1">People affected</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10000}
+                      value={people}
+                      onChange={(e) => setPeople(Number(e.target.value))}
+                      className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-300 mb-1">Latitude</label>
+                    <input
+                      type="number"
+                      step="0.00001"
+                      value={lat}
+                      onChange={(e) => setLat(Number(e.target.value))}
+                      className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-300 mb-1">Longitude</label>
+                    <input
+                      type="number"
+                      step="0.00001"
+                      value={lon}
+                      onChange={(e) => setLon(Number(e.target.value))}
+                      className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1">Short description</label>
+                  <textarea
+                    required
+                    minLength={3}
+                    rows={3}
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Describe what happened and any urgent medical needs."
+                    className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm"
+                  />
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                  <label className="flex-1 flex items-center gap-2 rounded-lg border border-dashed border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-300 cursor-pointer">
+                    <Upload className="w-4 h-4 text-teal-400 shrink-0" />
+                    <span className="truncate">
+                      {photoFile ? photoFile.name : "Add optional photo (PNG/JPEG/WebP)"}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="hidden"
+                      onChange={(e) => setPhotoFile(e.target.files?.[0] ?? null)}
+                    />
+                  </label>
+
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="sm:w-52 py-2.5 px-4 rounded-lg bg-teal-500 hover:bg-teal-400 disabled:opacity-50 text-slate-950 font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer shrink-0"
+                  >
+                    <Send className="w-4 h-4" />
+                    {submitting ? "Sending..." : t(lang, "submitRequest")}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          {/* Bottom 3-Column Feed & Supply Overview */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div className="rounded-xl border border-slate-800 bg-slate-900 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-sm font-semibold text-white">My Request Activity</h2>
+                  <p className="text-[11px] text-slate-400">Latest help requests submitted by you</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onChangeTab("requests")}
+                  className="text-xs text-teal-300 hover:underline cursor-pointer"
+                >
+                  View all
+                </button>
+              </div>
+              {requests.length === 0 ? (
+                <EmptyState
+                  title="No requests yet."
+                  description="Use the form above when you need assistance."
+                />
+              ) : (
+                <div className="space-y-2">
+                  {requests.slice(0, 4).map((r) => (
+                    <div
+                      key={r.id}
+                      onClick={() => onChangeTab("requests")}
+                      className="rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs space-y-1 cursor-pointer hover:border-teal-500/40"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-semibold text-teal-300">
+                          #{r.id} · {formatCategory(r.category)}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded border text-[10px] font-medium ${statusBadgeClass(r.status)}`}>
+                          {plainRequestStatus(r.status)}
+                        </span>
+                      </div>
+                      <div className="text-slate-300 line-clamp-1">{r.description}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-slate-900 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-sm font-semibold text-white">Nearby Verified Supplies</h2>
+                  <p className="text-[11px] text-slate-400">Approved stock available for dispatch</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onChangeTab("supplies")}
+                  className="text-xs text-teal-300 hover:underline cursor-pointer"
+                >
+                  Offer supplies
+                </button>
+              </div>
+              {verifiedSupplies.length === 0 ? (
+                <EmptyState
+                  title="No verified depots nearby."
+                  description="Offer community supplies in the Supplies tab."
+                />
+              ) : (
+                <div className="space-y-2">
+                  {verifiedSupplies.slice(0, 4).map((s) => (
+                    <div
+                      key={s.id}
+                      className="rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-white truncate">{s.name}</div>
+                        <div className="text-[11px] text-slate-400 truncate">{s.facility}</div>
+                      </div>
+                      <span className="font-mono font-semibold text-emerald-300 shrink-0">
+                        {s.available} {s.unit}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-slate-900 p-4 flex flex-col justify-between space-y-2">
+              <div>
+                <h2 className="text-sm font-semibold text-white">Available Stock by Category</h2>
+                <p className="text-[11px] text-slate-400">Verified regional supply capacity</p>
+              </div>
+              {userSupplyChart.length === 0 ? (
+                <EmptyState
+                  title="No chart data yet."
+                  description="Approved regional supplies appear here."
+                />
+              ) : (
+                <div className="h-44 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={userSupplyChart}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                      <XAxis dataKey="name" tick={{ fill: "#64748b", fontSize: 10 }} />
+                      <YAxis tick={{ fill: "#64748b", fontSize: 10 }} />
+                      <Tooltip />
+                      <Bar dataKey="available" name="Available" fill="#2563eb" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
