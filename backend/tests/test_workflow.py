@@ -316,3 +316,10 @@ def test_concurrent_audit_hash_chain(world):
     with SessionLocal() as db:
         ok, bad = verify_chain(db)
         assert ok is True, f"Audit chain broke at record {bad}"
+
+
+def test_login_email_normalization(world):
+    c = world["client"]
+    r = c.post("/auth/login", json={"email": "  ADMIN@X.IN ", "password": "password123"})
+    assert r.status_code == 200
+    assert r.json()["role"] == "admin"

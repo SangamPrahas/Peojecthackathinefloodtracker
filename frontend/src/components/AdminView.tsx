@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -66,6 +66,7 @@ import type {
   WeatherInfo,
 } from "../types";
 import { MissionMessages } from "./MissionMessages";
+import { QuickGuideBar } from "./QuickGuideBar";
 import { TacticalMap } from "./TacticalMap";
 import { EmptyState, Skeleton } from "./ui/primitives";
 
@@ -111,6 +112,9 @@ export function AdminView({
   const [scanning, setScanning] = useState(false);
   const [analyzingId, setAnalyzingId] = useState<number | null>(null);
   const [deliveryAlerts, setDeliveryAlerts] = useState<NotificationItem[]>([]);
+  const [liveSync, setLiveSync] = useState(true);
+  const [lastSyncedAt, setLastSyncedAt] = useState(() => new Date());
+  const inFlightRef = useRef(false);
 
   // Requests filters & detail drawer
   const [fStatus, setFStatus] = useState("ALL");
@@ -197,6 +201,7 @@ export function AdminView({
       setMissions(mi);
       setHazards(hz);
       setWeather(wx);
+      setLastSyncedAt(new Date());
 
       if (tab === "overview") {
         const [au, av, at] = await Promise.all([
@@ -239,6 +244,39 @@ export function AdminView({
   useEffect(() => {
     void load();
   }, [refreshSignal, mode, tab]);
+
+  // Real 1-second live telemetry loop (runs cleanly without UI flicker)
+  useEffect(() => {
+    if (!liveSync) return;
+    const id = window.setInterval(async () => {
+      if (inFlightRef.current || document.visibilityState !== "visible") return;
+      inFlightRef.current = true;
+      try {
+        const [d, layers, al, mi, hz] = await Promise.all([
+          api.dashboard(mode),
+          api.mapLayers(mode),
+          api.listAllocations(mode),
+          api.listMissions(mode),
+          api.listHazards(mode).catch(() => [] as HazardZoneItem[]),
+        ]);
+        setDash(d);
+        setRequests(layers.sos);
+        setSupplies(layers.inventory);
+        setVehicles(layers.vehicles);
+        setClosures(layers.closures);
+        setResponders(layers.responders);
+        setAllocs(al);
+        setMissions(mi);
+        setHazards(hz);
+        setLastSyncedAt(new Date());
+      } catch {
+        // silent live tick
+      } finally {
+        inFlightRef.current = false;
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [liveSync, mode]);
 
   useEffect(() => {
     return () => {
@@ -442,6 +480,34 @@ export function AdminView({
       {/* OVERVIEW TAB */}
       {tab === "overview" && (
         <div className="space-y-5">
+          <QuickGuideBar
+            role="admin"
+            liveSync={liveSync}
+            onToggleLiveSync={() => setLiveSync((v) => !v)}
+            lastSyncedAt={lastSyncedAt}
+            steps={[
+              {
+                title: "Analyze Target Requests",
+                hint: `${requests.filter((r) => r.status === "RECEIVED").length} untriaged · run AI priority & supply plan.`,
+                actionLabel: "Open Requests",
+                onAction: () => onChangeTab("requests"),
+              },
+              {
+                title: "Approve & Dispatch Fleet",
+                hint: `${pendingApprovalCount} awaiting approval · auto-suggest driver & route.`,
+                actionLabel: "Review Approvals",
+                onAction: () =>
+                  document.getElementById("admin-approvals-card")?.scrollIntoView({ behavior: "smooth" }),
+              },
+              {
+                title: "Track Live Targets & Verify",
+                hint: "Monitor 1s GPS pings, road closures & team chat.",
+                actionLabel: "Open Live Map",
+                onAction: () => onChangeTab("map"),
+              },
+            ]}
+          />
+
           {/* Executive Hero Card */}
           <div className="rounded-xl border border-slate-800 bg-slate-900 p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
             <div className="space-y-1">
@@ -622,10 +688,13 @@ export function AdminView({
                 hazards={hazards}
                 responders={responders}
                 missions={missions}
+                selectedSosId={activeReq?.id ?? null}
                 heightClass="h-60"
                 showControls={false}
                 showLayerToggles={false}
                 showLegend={false}
+                showTargetAlerts={true}
+                liveTickText={liveSync ? `LIVE · ${lastSyncedAt.toLocaleTimeString()}` : "PAUSED"}
                 onSelectSos={(s) => {
                   setSelectedReq(s);
                   onChangeTab("requests");

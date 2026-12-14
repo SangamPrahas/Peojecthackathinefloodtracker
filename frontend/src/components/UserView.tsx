@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -44,6 +44,7 @@ import type {
   WeatherInfo,
 } from "../types";
 import { MissionMessages } from "./MissionMessages";
+import { QuickGuideBar } from "./QuickGuideBar";
 import { TacticalMap } from "./TacticalMap";
 import { EmptyState, Skeleton } from "./ui/primitives";
 
@@ -107,6 +108,9 @@ export function UserView({
   const [myProfile, setMyProfile] = useState<ResponderProfileInfo | null>(null);
   const [skillsInput, setSkillsInput] = useState("");
   const [orgInput, setOrgInput] = useState("");
+  const [liveSync, setLiveSync] = useState(true);
+  const [lastSyncedAt, setLastSyncedAt] = useState(() => new Date());
+  const inFlightRef = useRef(false);
 
   const load = async () => {
     try {
@@ -129,6 +133,7 @@ export function UserView({
         setOrgInput(prof.org || "");
       }
       onTasksChange(m.length > 0);
+      setLastSyncedAt(new Date());
     } catch (e) {
       onToast(e instanceof Error ? e.message : "Could not load your data", "err");
     } finally {
@@ -139,6 +144,34 @@ export function UserView({
   useEffect(() => {
     void load();
   }, [refreshSignal]);
+
+  // Real 1-second live telemetry loop (skips if tab hidden or previous fetch active)
+  useEffect(() => {
+    if (!liveSync) return;
+    const id = window.setInterval(async () => {
+      if (inFlightRef.current || document.visibilityState !== "visible") return;
+      inFlightRef.current = true;
+      try {
+        const [r, s, m, layers] = await Promise.all([
+          api.mySos(),
+          api.listInventory("live"),
+          api.listMissions("live"),
+          api.mapLayers("live").catch(() => null),
+        ]);
+        setRequests(r);
+        setSupplies(s);
+        setRegionalSupplies(layers ? layers.inventory : s);
+        setTasks(m);
+        onTasksChange(m.length > 0);
+        setLastSyncedAt(new Date());
+      } catch {
+        // silent background tick
+      } finally {
+        inFlightRef.current = false;
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [liveSync]);
 
   const activeTask = tasks.find((tk) => ACTIVE_TASK_STATUSES.includes(tk.status));
 
@@ -397,6 +430,37 @@ export function UserView({
       {/* HELP TAB / USER DASHBOARD */}
       {tab === "help" && (
         <div className="space-y-5">
+          <QuickGuideBar
+            role="user"
+            liveSync={liveSync}
+            onToggleLiveSync={() => setLiveSync((v) => !v)}
+            lastSyncedAt={lastSyncedAt}
+            steps={[
+              {
+                title: "Ask for Aid & Pin Map",
+                hint: "Pick category, mark location pin, and add urgency flags.",
+                actionLabel: "Go to Help Form",
+                onAction: () =>
+                  document.getElementById("user-help-form")?.scrollIntoView({ behavior: "smooth" }),
+              },
+              {
+                title: "Track Live Progress",
+                hint: "Watch status stepper & ETA updates every second.",
+                actionLabel: `Open My Requests (${requests.length})`,
+                onAction: () => onChangeTab("requests"),
+              },
+              {
+                title: tasks.length > 0 ? "Deliver Assigned Tasks" : "Offer Local Supplies",
+                hint:
+                  tasks.length > 0
+                    ? "Share live GPS, upload proof photo & chat with Admin."
+                    : "List extra water, food, or medical stock for verification.",
+                actionLabel: tasks.length > 0 ? `Open Tasks (${tasks.length})` : "Open Supplies",
+                onAction: () => onChangeTab(tasks.length > 0 ? "tasks" : "supplies"),
+              },
+            ]}
+          />
+
           {/* Executive Hero Banner */}
           <div className="rounded-xl border border-slate-800 bg-slate-900 p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
             <div className="space-y-1">
@@ -531,6 +595,8 @@ export function UserView({
                 showControls={true}
                 showLayerToggles={false}
                 showLegend={true}
+                showTargetAlerts={false}
+                liveTickText={liveSync ? `LIVE · ${lastSyncedAt.toLocaleTimeString()}` : "PAUSED"}
               />
             </div>
 

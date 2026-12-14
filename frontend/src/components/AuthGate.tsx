@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Eye, EyeOff } from "lucide-react";
 import { api, setStoredTokens } from "../api";
 import { t } from "../i18n";
 import { useAppStore } from "../store";
@@ -16,6 +17,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [busy, setBusy] = useState(false);
+  const [showPw, setShowPw] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
   const submit = async (e: React.FormEvent) => {
@@ -23,13 +25,14 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
     setErr(null);
     setBusy(true);
     try {
+      const cleanEmail = email.trim().toLowerCase();
       const tokens =
         tab === "login"
-          ? await api.login(email, password)
+          ? await api.login(cleanEmail, password)
           : await api.register({
-              email,
+              email: cleanEmail,
               password,
-              name,
+              name: name.trim(),
               phone: phone.trim() ? phone.trim() : null,
               lang,
             });
@@ -97,7 +100,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
           </div>
         )}
 
-        <form onSubmit={submit} className="space-y-3.5">
+        <form onSubmit={submit} autoComplete="off" className="space-y-3.5">
           {tab === "register" && (
             <div>
               <label className="block text-xs text-slate-300 mb-1">Full name</label>
@@ -126,15 +129,26 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
 
           <div>
             <label className="block text-xs text-slate-300 mb-1">Password</label>
-            <input
-              type="password"
-              required
-              minLength={8}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Minimum 8 characters"
-              className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-slate-100"
-            />
+            <div className="relative">
+              <input
+                type={showPw ? "text" : "password"}
+                required
+                minLength={8}
+                autoComplete={tab === "login" ? "current-password" : "new-password"}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Minimum 8 characters"
+                className="w-full rounded-lg bg-slate-950 border border-slate-700 pl-3 pr-9 py-2 text-sm text-slate-100"
+              />
+              <button
+                type="button"
+                aria-label={showPw ? "Hide password" : "Show password"}
+                onClick={() => setShowPw((v) => !v)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 cursor-pointer"
+              >
+                {showPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
 
           {tab === "register" && (
@@ -166,6 +180,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
               <button
                 type="button"
                 onClick={() => {
+                  setErr(null);
                   setEmail("admin@reliefmesh.local");
                   setPassword("AdminPass123!");
                 }}
@@ -176,6 +191,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
               <button
                 type="button"
                 onClick={() => {
+                  setErr(null);
                   setEmail("user@reliefmesh.local");
                   setPassword("DemoPass123!");
                 }}

@@ -12,7 +12,7 @@ async function signInAs(page: import("@playwright/test").Page, email: string, pw
   await page.getByPlaceholder("name@example.com").fill(email);
   await page.getByPlaceholder("Minimum 8 characters").fill(pw);
   await page.locator("form").getByRole("button", { name: /Sign In/i }).click();
-  await expect(page.getByText(/Alerts/i)).toBeVisible();
+  await expect(page.getByRole("button", { name: /Alerts/i }).first()).toBeVisible();
   await page.getByLabel("Language").selectOption("en");
 }
 
@@ -131,10 +131,12 @@ test("all remaining tabs: User Supplies CRUD + Admin Overview/Map/Supplies/Light
   await page.getByRole("button", { name: /Remove/i }).first().click();
   await page.getByRole("button", { name: /Sign Out/i }).click();
 
-  // Admin Overview + Recharts + Guardian Scan + Map + Supplies + Theme Toggle + Demo Mode
+  // Admin Overview + Recharts + Guardian Scan + Quick Guide + 1s Live Sync + Map Target Alerts + Theme Toggle + Demo Mode
   await signInAs(page, "admin@reliefmesh.local", "AdminPass123!");
   await expect(page.getByText("Open requests", { exact: true })).toBeVisible();
   await expect(page.getByText("Available supplies")).toBeVisible();
+  await expect(page.getByText(/1s Live Sync ON/i)).toBeVisible();
+  await expect(page.getByText(/Quick Command Guide/i)).toBeVisible();
   await expect(page.getByText(/Weather:/i)).toBeVisible();
   await page.getByRole("button", { name: /Guardian Scan/i }).click();
   await expect(page.getByText(/Guardian scan/i).first()).toBeVisible();
@@ -143,6 +145,15 @@ test("all remaining tabs: User Supplies CRUD + Admin Overview/Map/Supplies/Light
 
   await page.getByRole("button", { name: /^Map$/i }).first().click();
   await expect(page.getByPlaceholder("Search map...")).toBeVisible();
+  await page.getByRole("button", { name: /^Satellite$/i }).click();
+  await page.getByRole("button", { name: /^Terrain$/i }).click();
+  await page.getByRole("button", { name: /^Streets$/i }).click();
+  const targetBtn = page.getByRole("button", { name: /· #\d+/i }).first();
+  if (await targetBtn.isVisible().catch(() => false)) {
+    await targetBtn.click();
+    await expect(page.getByText(/Nearest depot:/i)).toBeVisible();
+    await page.waitForTimeout(350);
+  }
 
   // Dark/Light theme toggle on /admin/map (Light is default)
   await expect(page.locator("html")).toHaveClass(/light/);

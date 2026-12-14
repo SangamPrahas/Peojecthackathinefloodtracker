@@ -1,4 +1,4 @@
-import os, re, asyncio, hashlib, pathlib, random
+import os, re, asyncio, hashlib, pathlib, random, threading
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Literal
@@ -22,14 +22,27 @@ DISCLAIMER = ("Recorded by ReliefMesh AI. This does NOT confirm that emergency s
               "replace India's emergency number 112.")
 
 
+_init_lock = threading.Lock()
+_init_done = False
+
+
+def ensure_initialized():
+    global _init_done
+    if _init_done and os.getenv("PYTEST_CURRENT_TEST") is None:
+        return
+    with _init_lock:
+        m.Base.metadata.create_all(engine)
+        if os.getenv("ADMIN_EMAIL") and os.getenv("ADMIN_PASSWORD"):
+            with SessionLocal() as db:
+                if not db.query(m.User).filter_by(email=os.environ["ADMIN_EMAIL"].strip().lower()).first():
+                    create_user(db, os.environ["ADMIN_EMAIL"].strip(), os.environ["ADMIN_PASSWORD"], "Administrator", "admin")
+                    db.commit()
+        _init_done = True
+
+
 @asynccontextmanager
 async def lifespan(app):
-    m.Base.metadata.create_all(engine)
-    if os.getenv("ADMIN_EMAIL") and os.getenv("ADMIN_PASSWORD"):
-        with SessionLocal() as db:
-            if not db.query(m.User).filter_by(email=os.environ["ADMIN_EMAIL"].lower()).first():
-                create_user(db, os.environ["ADMIN_EMAIL"], os.environ["ADMIN_PASSWORD"], "Administrator", "admin")
-                db.commit()
+    ensure_initialized()
     yield
 
 
@@ -45,6 +58,12 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def ensure_db_ready(request: Request, call_next):
+    ensure_initialized()
+    return await call_next(request)
 router = APIRouter()
 
 
@@ -94,7 +113,7 @@ def register(b: Reg, db=Depends(get_db)):
 
 @router.post("/auth/login", dependencies=[Depends(limit(20))])
 def login(b: Login, db=Depends(get_db)):
-    u = db.query(m.User).filter_by(email=b.email.lower()).first()
+    u = db.query(m.User).filter_by(email=b.email.strip().lower()).first()
     if not u or not u.active or not check_pw(b.password, u.pw_hash):
         raise HTTPException(401, "Invalid credentials")
     return tokens(u)
@@ -335,6 +354,7 @@ def add_inventory(b: InvIn, db=Depends(get_db), u=Depends(require(*INV_ROLES))):
     db.add(m.StockMove(inventory_id=i.id, delta=b.quantity, reason="initial stock", user_id=u.id))
     audit(db, u, "inventory.create", "inventory", i.id, quantity=b.quantity)
     db.commit()
+    publish("inventory.updated", {"id": i.id, "action": "create"}, audience="all")
     return inv_dict(i)
 
 
@@ -383,6 +403,7 @@ def edit_inventory(iid: int, b: InvPatch, db=Depends(get_db), u=Depends(require(
         db.add(m.StockMove(inventory_id=iid, delta=delta, reason="edited listing", user_id=u.id))
     audit(db, u, "inventory.edit", "inventory", iid)
     db.commit()
+    publish("inventory.updated", {"id": iid, "action": "edit"}, audience="all")
     return inv_dict(i)
 
 
@@ -398,6 +419,7 @@ def delete_inventory(iid: int, db=Depends(get_db), u=Depends(require(*INV_ROLES)
     db.delete(i)
     audit(db, u, "inventory.delete", "inventory", iid)
     db.commit()
+    publish("inventory.updated", {"id": iid, "action": "delete"}, audience="all")
     return {"deleted": True}
 
 
@@ -411,6 +433,7 @@ def reject_inventory(iid: int, db=Depends(get_db), u=Depends(require(*COMMAND)))
         notify(db, i.owner_id, "supply_rejected", f"Your supply '{i.name}' was not approved.", "en")
     audit(db, u, "inventory.reject", "inventory", iid)
     db.commit()
+    publish("inventory.updated", {"id": iid, "action": "reject"}, audience="all")
     return inv_dict(i)
 
 
@@ -450,6 +473,7 @@ def verify_inventory(iid: int, db=Depends(get_db), u=Depends(require(*COMMAND)))
     i.verified = True
     audit(db, u, "inventory.verify", "inventory", iid)
     db.commit()
+    publish("inventory.updated", {"id": iid, "action": "verify"}, audience="all")
     return inv_dict(i)
 
 
@@ -500,6 +524,7 @@ def add_closure(b: ClosureIn, db=Depends(get_db), u=Depends(require(*COMMAND))):
     db.flush()
     audit(db, u, "closure.create", "closure", c.id)
     db.commit()
+    publish("map.updated", {"closure_id": c.id}, audience="all")
     return {"id": c.id}
 
 
@@ -552,6 +577,7 @@ def approve(aid: int, db=Depends(get_db), u=Depends(require(*COMMAND))):
     a.status, a.approved_by = "APPROVED", u.id
     audit(db, u, "allocation.approved", "allocation", a.id, quantity=a.quantity)
     db.commit()
+    publish("allocation.updated", {"id": a.id, "status": "APPROVED"})
     return alloc_dict(a)
 
 
@@ -563,6 +589,7 @@ def reject(aid: int, db=Depends(get_db), u=Depends(require(*COMMAND))):
     a.status = "REJECTED"
     audit(db, u, "allocation.rejected", "allocation", a.id)
     db.commit()
+    publish("allocation.updated", {"id": a.id, "status": "REJECTED"})
     return alloc_dict(a)
 
 
@@ -703,6 +730,8 @@ def post_mission_message(mid: int, b: MsgIn, db=Depends(get_db), u=Depends(curre
     audit(db, u, "mission.message", "mission", mid)
     db.commit()
     publish("mission.message", {"mission_id": mid, "sender": u.name}, audience="command")
+    if mi.responder_id:
+        publish("mission.message", {"mission_id": mid, "sender": u.name}, audience=f"user:{mi.responder_id}")
     return {"id": msg.id, "mission_id": mid, "sender_name": msg.sender_name, "sender_role": msg.sender_role,
             "body": msg.body, "created_at": msg.created_at}
 
@@ -1084,6 +1113,7 @@ def create_hazard(b: HazardIn, db=Depends(get_db), u=Depends(require(*COMMAND)))
     db.flush()
     audit(db, u, "hazard.create", "hazard", h.id, kind=b.kind)
     db.commit()
+    publish("map.updated", {"hazard_id": h.id}, audience="all")
     return {"id": h.id, "source": "manual"}
 
 
@@ -1403,7 +1433,7 @@ async def ws(sock: WebSocket, token: str = Query(...)):
                         await sock.send_json(e)
             last = top
             try:
-                await asyncio.wait_for(sock.receive_text(), timeout=0.5)
+                await asyncio.wait_for(sock.receive_text(), timeout=0.25)
             except asyncio.TimeoutError:
                 pass
     except WebSocketDisconnect:

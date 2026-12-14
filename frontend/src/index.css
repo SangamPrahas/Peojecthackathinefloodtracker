@@ -217,6 +217,44 @@ html.dark .leaflet-tile-pane {
   filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%) saturate(85%);
 }
 
+html.dark [data-map-style="satellite"] .leaflet-tile-pane {
+  filter: none;
+}
+
+@keyframes rmTargetPulse {
+  0% {
+    transform: scale(0.75);
+    opacity: 0.95;
+  }
+  70% {
+    transform: scale(1.65);
+    opacity: 0.18;
+  }
+  100% {
+    transform: scale(1.85);
+    opacity: 0;
+  }
+}
+
+.rm-target-beacon {
+  width: 34px;
+  height: 34px;
+  border-radius: 9999px;
+  border: 2.5px solid #ef4444;
+  background: rgba(239, 68, 68, 0.16);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85);
+  position: relative;
+}
+
+.rm-target-beacon::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+  border-radius: 9999px;
+  border: 2px solid #ef4444;
+  animation: rmTargetPulse 1.4s ease-out infinite;
+}
+
 .leaflet-popup-content-wrapper,
 .leaflet-popup-tip {
   background: #0f172a;
