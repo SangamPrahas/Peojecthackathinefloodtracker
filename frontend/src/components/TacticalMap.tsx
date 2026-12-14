@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import L from "leaflet";
-import { Crosshair, Layers, LocateFixed, ShieldAlert, X } from "lucide-react";
+import { Crosshair, Layers, LocateFixed, Navigation, ShieldAlert, X } from "lucide-react";
+import { GOOGLE_MAPS_KEY, GoogleMapPane } from "./GoogleMapPane";
 import type {
   ClosureItem,
   GuardianResponder,
@@ -117,6 +118,15 @@ export function TacticalMap({
   const onSelectSosRef = useRef(onSelectSos);
 
   const [tileStyle, setTileStyle] = useState<TileStyle>("streets");
+  const [mapEngine, setMapEngine] = useState<"osm" | "google">("osm");
+  const [showTraffic, setShowTraffic] = useState(false);
+  const [googleNotice, setGoogleNotice] = useState<string | null>(null);
+  const [focusTrigger, setFocusTrigger] = useState<{
+    lat: number;
+    lon: number;
+    zoom?: number;
+    seq: number;
+  } | null>(null);
   const [focusedSosId, setFocusedSosId] = useState<number | null>(selectedSosId);
   const [urgentOnly, setUrgentOnly] = useState(false);
   const [layers, setLayers] = useState({
@@ -176,7 +186,7 @@ export function TacticalMap({
 
   // Initialize Leaflet once (smooth live updates never recreate map or reset zoom)
   useEffect(() => {
-    if (!containerRef.current || mapRef.current) return;
+    if (mapEngine !== "osm" || !containerRef.current || mapRef.current) return;
     const map = L.map(containerRef.current, {
       center,
       zoom,
@@ -206,7 +216,7 @@ export function TacticalMap({
       tileRef.current = null;
       layersRef.current = null;
     };
-  }, []);
+  }, [mapEngine]);
 
   // Swap tile layer seamlessly when user changes Streets / Terrain / Satellite
   useEffect(() => {
@@ -461,10 +471,12 @@ export function TacticalMap({
     layers,
     search,
     urgentOnly,
+    mapEngine,
   ]);
 
   const focusTarget = (s: SosItem) => {
     setFocusedSosId(s.id);
+    setFocusTrigger((prev) => ({ lat: s.lat, lon: s.lon, seq: (prev?.seq ?? 0) + 1 }));
     mapRef.current?.flyTo([s.lat, s.lon], 13, { duration: 0.25 });
   };
 
@@ -616,12 +628,82 @@ export function TacticalMap({
         </div>
       )}
 
-      <div className="relative">
-        <div ref={containerRef} className={`w-full ${heightClass}`} />
+      {googleNotice && (
+        <div className="px-3 py-1.5 bg-amber-500/15 border-b border-amber-500/30 text-[11px] text-amber-200 flex items-center justify-between gap-2">
+          <span>{googleNotice}</span>
+          <button
+            type="button"
+            onClick={() => setGoogleNotice(null)}
+            className="text-amber-300 hover:underline cursor-pointer shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
-        {/* Map Controls: Region Presets + Map Style Switcher */}
+      <div className="relative">
+
+        {mapEngine === "google" && GOOGLE_MAPS_KEY ? (
+          <GoogleMapPane
+            center={center}
+            zoom={zoom}
+            heightClass={heightClass}
+            mapType={tileStyle}
+            showTraffic={showTraffic}
+            sosItems={sosItems}
+            inventoryItems={inventoryItems}
+            vehicles={vehicles}
+            closures={closures}
+            hazards={hazards}
+            responders={responders}
+            missions={missions}
+            activeTargetId={activeTargetId}
+            pickLocation={pickLocation}
+            onPickLocation={onPickLocation}
+            onSelectSos={onSelectSos}
+            focusTrigger={focusTrigger}
+            onAuthError={(msg) => {
+              setMapEngine("osm");
+              setGoogleNotice(msg);
+            }}
+          />
+        ) : (
+          <div ref={containerRef} className={`w-full ${heightClass}`} />
+        )}
+
+        {/* Map Controls: Engine + Region Presets + Map Style Switcher */}
         {showControls && (
           <div className="absolute top-3 right-3 left-14 z-[400] flex flex-wrap items-center justify-end gap-1.5 pointer-events-none">
+            {GOOGLE_MAPS_KEY && (
+              <div className="inline-flex rounded-md border border-slate-700 bg-slate-900/90 backdrop-blur overflow-hidden pointer-events-auto">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGoogleNotice(null);
+                    setMapEngine((m) => (m === "google" ? "osm" : "google"));
+                  }}
+                  className={`px-2 py-1 text-[11px] font-medium cursor-pointer inline-flex items-center gap-1 ${
+                    mapEngine === "google"
+                      ? "bg-teal-500 text-white"
+                      : "text-slate-300 hover:bg-slate-800"
+                  }`}
+                >
+                  <Navigation className="w-3 h-3" />
+                  Google HD
+                </button>
+                {mapEngine === "google" && (
+                  <button
+                    type="button"
+                    onClick={() => setShowTraffic((t) => !t)}
+                    className={`px-2 py-1 text-[11px] font-medium cursor-pointer border-l border-slate-700 ${
+                      showTraffic ? "bg-amber-500 text-white" : "text-slate-300 hover:bg-slate-800"
+                    }`}
+                  >
+                    Traffic
+                  </button>
+                )}
+              </div>
+            )}
             <div className="inline-flex rounded-md border border-slate-700 bg-slate-900/90 backdrop-blur overflow-hidden pointer-events-auto">
               {(["streets", "terrain", "satellite"] as const).map((st) => (
                 <button
@@ -642,14 +724,30 @@ export function TacticalMap({
 
             <button
               type="button"
-              onClick={() => mapRef.current?.setView([17.385, 78.4867], 11)}
+              onClick={() => {
+                mapRef.current?.setView([17.385, 78.4867], 11);
+                setFocusTrigger((p) => ({
+                  lat: 17.385,
+                  lon: 78.4867,
+                  zoom: 11,
+                  seq: (p?.seq ?? 0) + 1,
+                }));
+              }}
               className="px-2.5 py-1 rounded-md text-[11px] font-medium bg-slate-900/90 hover:bg-slate-800 text-slate-200 border border-slate-700 backdrop-blur cursor-pointer pointer-events-auto"
             >
               Hyderabad
             </button>
             <button
               type="button"
-              onClick={() => mapRef.current?.setView([17.668, 80.893], 10)}
+              onClick={() => {
+                mapRef.current?.setView([17.668, 80.893], 10);
+                setFocusTrigger((p) => ({
+                  lat: 17.668,
+                  lon: 80.893,
+                  zoom: 10,
+                  seq: (p?.seq ?? 0) + 1,
+                }));
+              }}
               className="px-2.5 py-1 rounded-md text-[11px] font-medium bg-slate-900/90 hover:bg-slate-800 text-slate-200 border border-slate-700 backdrop-blur cursor-pointer pointer-events-auto"
             >
               Bhadrachalam
