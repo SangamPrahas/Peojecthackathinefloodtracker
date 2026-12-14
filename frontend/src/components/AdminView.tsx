@@ -8,8 +8,11 @@ import {
   MapPin,
   Package,
   Play,
+  Radar,
+  RefreshCw,
   Send,
   ShieldCheck,
+  Thermometer,
   Truck,
   Users,
 } from "lucide-react";
@@ -49,6 +52,7 @@ import type {
   DashboardData,
   DispatchSuggest,
   GuardianResponder,
+  HazardZoneItem,
   InventoryItem,
   Lang,
   MissionItem,
@@ -59,7 +63,9 @@ import type {
   SosItem,
   StockMove,
   VehicleItem,
+  WeatherInfo,
 } from "../types";
+import { MissionMessages } from "./MissionMessages";
 import { TacticalMap } from "./TacticalMap";
 import { EmptyState, Skeleton } from "./ui/primitives";
 
@@ -100,6 +106,10 @@ export function AdminView({
   const [auditRows, setAuditRows] = useState<AuditRow[]>([]);
   const [auditValid, setAuditValid] = useState<boolean | null>(null);
   const [agentTasks, setAgentTasks] = useState<AgentTaskRow[]>([]);
+  const [hazards, setHazards] = useState<HazardZoneItem[]>([]);
+  const [weather, setWeather] = useState<WeatherInfo | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [analyzingId, setAnalyzingId] = useState<number | null>(null);
   const [deliveryAlerts, setDeliveryAlerts] = useState<NotificationItem[]>([]);
 
   // Requests filters & detail drawer
@@ -136,13 +146,46 @@ export function AdminView({
   const [simState, setSimState] = useState("idle");
   const [simLog, setSimLog] = useState<SimLogEntry[]>([]);
 
+  const runGuardianScan = async () => {
+    setScanning(true);
+    try {
+      const res = await api.guardianScan();
+      if (res.alerts.length === 0) {
+        onToast("Guardian scan complete: all active couriers responsive");
+      } else {
+        onToast(`Guardian scan flagged ${res.alerts.length} alert(s)`, "err");
+      }
+      await load();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Guardian scan failed", "err");
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const quickAnalyze = async (sosId: number) => {
+    setAnalyzingId(sosId);
+    try {
+      const res = await api.orchestrateSos(sosId);
+      setAnalysis(res);
+      onToast(`Analyzed Request #${sosId}: ${res.priority ?? "DONE"} (${res.allocation_ids.length} proposals)`);
+      await load();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Analysis failed", "err");
+    } finally {
+      setAnalyzingId(null);
+    }
+  };
+
   const load = async () => {
     try {
-      const [d, layers, al, mi] = await Promise.all([
+      const [d, layers, al, mi, hz, wx] = await Promise.all([
         api.dashboard(mode),
         api.mapLayers(mode),
         api.listAllocations(mode),
         api.listMissions(mode),
+        api.listHazards(mode).catch(() => [] as HazardZoneItem[]),
+        api.weather().catch(() => null),
       ]);
       setDash(d);
       setRequests(layers.sos);
@@ -152,6 +195,8 @@ export function AdminView({
       setResponders(layers.responders);
       setAllocs(al);
       setMissions(mi);
+      setHazards(hz);
+      setWeather(wx);
 
       if (tab === "overview") {
         const [au, av, at] = await Promise.all([
@@ -412,6 +457,32 @@ export function AdminView({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {weather && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-300">
+                  <Thermometer className="w-3.5 h-3.5 text-teal-300" />
+                  {weather.configured
+                    ? `${weather.summary ?? "Live weather"}${weather.temp_c != null ? ` · ${weather.temp_c}°C` : ""}`
+                    : "Weather: Not configured"}
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={scanning}
+                onClick={runGuardianScan}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer disabled:opacity-50"
+              >
+                <Radar className="w-3.5 h-3.5 text-teal-300" />
+                <span>{scanning ? "Scanning..." : "Guardian Scan"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void load()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+                title="Refresh telemetry"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Refresh</span>
+              </button>
               <button
                 type="button"
                 onClick={() => onChangeTab("requests")}
@@ -548,6 +619,7 @@ export function AdminView({
                 inventoryItems={supplies}
                 vehicles={vehicles}
                 closures={closures}
+                hazards={hazards}
                 responders={responders}
                 missions={missions}
                 heightClass="h-60"
@@ -577,7 +649,13 @@ export function AdminView({
                     <BarChart data={stockChartData}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
                       <XAxis dataKey="name" tick={{ fill: "#64748b", fontSize: 10 }} />
-                      <YAxis tick={{ fill: "#64748b", fontSize: 10 }} />
+                      <YAxis
+                        width={46}
+                        tick={{ fill: "#64748b", fontSize: 10 }}
+                        tickFormatter={(v: number) =>
+                          Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(v)
+                        }
+                      />
                       <Tooltip
                         contentStyle={{
                           borderRadius: "8px",
@@ -674,14 +752,33 @@ export function AdminView({
                         </span>
                         <span className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${priorityBadgeClass(r.priority_label)}`}>
                           {r.priority_label ?? "NEW"}
+                          {r.priority_score != null ? ` · ${r.priority_score}` : ""}
                         </span>
                       </div>
                       <div className="text-white font-medium line-clamp-1">{r.description}</div>
-                      <div className="flex items-center justify-between text-[11px] text-slate-400">
-                        <span>People: {r.people}</span>
-                        <span className={`px-1.5 py-0.5 rounded border text-[10px] ${statusBadgeClass(r.status)}`}>
-                          {plainRequestStatus(r.status)}
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                        <span>
+                          People: {r.people}
+                          {r.medical ? " · Med" : ""}
+                          {r.vulnerable ? " · Vuln" : ""}
+                          {r.isolated ? " · Isol" : ""}
                         </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={analyzingId === r.id}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void quickAnalyze(r.id);
+                            }}
+                            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] text-teal-300 font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            {analyzingId === r.id ? "..." : "Analyze"}
+                          </button>
+                          <span className={`px-1.5 py-0.5 rounded border text-[10px] ${statusBadgeClass(r.status)}`}>
+                            {plainRequestStatus(r.status)}
+                          </span>
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -696,24 +793,33 @@ export function AdminView({
                   <h2 className="text-sm font-semibold text-white">Recent Audit & Agent Activity</h2>
                   <p className="text-[11px] text-slate-400">Immutable operational governance log</p>
                 </div>
-                {auditValid !== null && (
-                  <span
-                    className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold shrink-0 ${
-                      auditValid
-                        ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
-                        : "bg-rose-500/15 text-rose-300 border-rose-500/40"
-                    }`}
+                <div className="flex items-center gap-2">
+                  {auditValid !== null && (
+                    <span
+                      className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold shrink-0 ${
+                        auditValid
+                          ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+                          : "bg-rose-500/15 text-rose-300 border-rose-500/40"
+                      }`}
+                    >
+                      {auditValid ? "Chain valid" : "Chain alert"}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onChangeTab("settings")}
+                    className="text-xs text-teal-300 hover:underline cursor-pointer shrink-0"
                   >
-                    {auditValid ? "Chain valid" : "Chain alert"}
-                  </span>
-                )}
+                    Audit log
+                  </button>
+                </div>
               </div>
 
               {agentTasks.length > 0 && (
                 <div className="rounded-lg border border-slate-800 bg-slate-950 p-2.5 text-xs flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <div className="font-mono font-semibold text-white truncate">
-                      {agentTasks[0].agent}
+                      {agentTasks[0].agent} ({agentTasks.length} runs)
                     </div>
                     <div className="text-[11px] text-slate-400 truncate">
                       {agentTasks[0].input || "Orchestration pipeline"}
@@ -724,6 +830,19 @@ export function AdminView({
                   </span>
                 </div>
               )}
+
+              {missions.some((m) => ["ASSIGNED", "ACCEPTED", "IN_TRANSIT", "ARRIVED"].includes(m.status)) && (() => {
+                const activeM = missions.find((m) =>
+                  ["ASSIGNED", "ACCEPTED", "IN_TRANSIT", "ARRIVED"].includes(m.status)
+                )!;
+                return (
+                  <MissionMessages
+                    missionId={activeM.id}
+                    refreshSignal={refreshSignal}
+                    onToast={onToast}
+                  />
+                );
+              })()}
 
               {auditRows.length === 0 ? (
                 <div className="text-xs text-slate-400 py-6 text-center">No audit entries recorded yet.</div>

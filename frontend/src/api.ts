@@ -264,6 +264,9 @@ export const api = {
     lat: number;
     lon: number;
     people: number;
+    medical?: boolean;
+    vulnerable?: boolean;
+    isolated?: boolean;
   }) =>
     apiFetch<{ id: number; status: string; disclaimer: string }>("/sos", {
       method: "POST",
@@ -428,6 +431,33 @@ export const api = {
   auditVerify: () =>
     apiFetch<{ valid: boolean; first_bad_record: number | null }>("/audit/verify"),
   agentTasks: () => apiFetch<import("./types").AgentTaskRow[]>("/agents/tasks"),
+  missionMessages: (id: number) =>
+    apiFetch<import("./types").MissionMessageRow[]>(`/missions/${id}/messages`),
+  sendMissionMessage: (id: number, body: string) =>
+    apiFetch<import("./types").MissionMessageRow>(`/missions/${id}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ body }),
+    }),
+  listHazards: (mode: AppMode = "live") =>
+    apiFetch<import("./types").HazardZoneItem[]>(`/hazards?mode=${mode}`),
+  createHazard: (body: {
+    name: string;
+    kind: "flood" | "fire" | "landslide" | "blocked" | "other";
+    polygon: [number, number][];
+    note?: string;
+  }) =>
+    apiFetch<{ id: number; source: string }>("/hazards", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  weather: (lat = 17.385, lon = 78.4867) =>
+    apiFetch<import("./types").WeatherInfo>(`/weather?lat=${lat}&lon=${lon}`),
+  myProfile: () => apiFetch<import("./types").ResponderProfileInfo>("/responders/me/profile"),
+  updateProfile: (body: { skills: string[]; org?: string | null }) =>
+    apiFetch<import("./types").ResponderProfileInfo>("/responders/me/profile", {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
 
   chatHistory: () => apiFetch<ChatMessageItem[]>("/chat/history"),
   clearChatHistory: () => apiFetch<{ cleared: boolean }>("/chat/history", { method: "DELETE" }),

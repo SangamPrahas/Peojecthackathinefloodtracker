@@ -32,11 +32,13 @@ test("two-role e2e: User help -> Admin approve & assign -> User deliver -> confi
   await page.getByLabel("Language").selectOption("en");
 
   const desc = `E2E clean drinking water ${Date.now()}`;
+  await page.getByRole("button", { name: /Medical emergency/i }).click();
   await page
     .getByPlaceholder(/Describe what happened/i)
     .fill(desc);
   await page.getByRole("button", { name: /Request Help/i }).click();
   await expect(page.getByText(desc)).toBeVisible();
+  await expect(page.getByText(/Medical urgent/i).first()).toBeVisible();
   await page.screenshot({ path: path.join(SHOT_DIR, "user-375.png") });
 
   await page.getByRole("button", { name: /^Ask$/i }).click();
@@ -78,6 +80,9 @@ test("two-role e2e: User help -> Admin approve & assign -> User deliver -> confi
   await page.getByRole("button", { name: /^Accept$/i }).click();
   await page.getByRole("button", { name: /^On the way$/i }).click();
   await page.getByRole("button", { name: /^Arrived$/i }).click();
+  await page.getByPlaceholder("Send delivery update...").fill("Arriving at gate 2");
+  await page.getByRole("button", { name: /^Send$/i }).click();
+  await expect(page.getByText("Arriving at gate 2")).toBeVisible();
   await page.screenshot({ path: path.join(SHOT_DIR, "tasks-768.png") });
 
   await page.locator('input[type="file"]').setInputFiles({
@@ -126,10 +131,13 @@ test("all remaining tabs: User Supplies CRUD + Admin Overview/Map/Supplies/Light
   await page.getByRole("button", { name: /Remove/i }).first().click();
   await page.getByRole("button", { name: /Sign Out/i }).click();
 
-  // Admin Overview + Recharts + Map + Supplies + Theme Toggle + Demo Mode
+  // Admin Overview + Recharts + Guardian Scan + Map + Supplies + Theme Toggle + Demo Mode
   await signInAs(page, "admin@reliefmesh.local", "AdminPass123!");
   await expect(page.getByText("Open requests", { exact: true })).toBeVisible();
   await expect(page.getByText("Available supplies")).toBeVisible();
+  await expect(page.getByText(/Weather:/i)).toBeVisible();
+  await page.getByRole("button", { name: /Guardian Scan/i }).click();
+  await expect(page.getByText(/Guardian scan/i).first()).toBeVisible();
   await page.waitForTimeout(200);
   await page.screenshot({ path: path.join(SHOT_DIR, "admin-overview-desktop.png") });
 
@@ -148,8 +156,18 @@ test("all remaining tabs: User Supplies CRUD + Admin Overview/Map/Supplies/Light
   await page.getByRole("button", { name: /^Supplies$/i }).first().click();
   await expect(page.getByText(/Hyderabad Central Depot/i).first()).toBeVisible();
 
+  await page.getByRole("button", { name: /^Deliveries$/i }).first().click();
+  await expect(page.getByText(/Completed|Active|Deliver/i).first()).toBeVisible();
+
   // Demo mode start -> step -> banner -> reset
   await page.getByRole("button", { name: /^Settings$/i }).first().click();
+  await expect(page.getByText(/Chain valid|Chain alert/i)).toBeVisible();
+  await page.waitForTimeout(250);
+  const resetBtn = page.getByRole("button", { name: /^Reset$/i });
+  if (await resetBtn.isVisible().catch(() => false)) {
+    await resetBtn.click();
+    await expect(page.getByRole("button", { name: /Start demo/i })).toBeVisible();
+  }
   await page.getByRole("button", { name: /Start demo/i }).click();
   await expect(page.getByText(/DEMO DATA — NOT REAL EMERGENCIES/i)).toBeVisible();
   await page.getByRole("button", { name: /Next step/i }).click();

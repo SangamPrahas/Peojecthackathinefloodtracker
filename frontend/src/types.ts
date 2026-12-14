@@ -315,3 +315,35 @@ export interface ChatMessageItem {
   tools_used: string[];
   basic_mode: boolean;
 }
+
+export interface MissionMessageRow {
+  id: number;
+  mission_id: number;
+  user_id: number;
+  sender_name: string;
+  sender_role: Role;
+  body: string;
+  created_at: string;
+}
+
+export interface WeatherInfo {
+  configured: boolean;
+  provider?: string;
+  status?: string;
+  summary?: string;
+  temp_c?: number;
+  rain_mm?: number;
+  wind_kph?: number;
+  observed_at?: string;
+  retrieved_at?: string;
+  advisory?: string;
+}
+
+export interface ResponderProfileInfo {
+  user_id: number;
+  name?: string;
+  role?: Role;
+  skills: string[];
+  org: string | null;
+  verified: boolean;
+}
