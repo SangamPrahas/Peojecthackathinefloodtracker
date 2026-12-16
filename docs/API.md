@@ -1,58 +1,58 @@
 # ReliefMesh AI — API Reference
 
-All protected endpoints require `Authorization: Bearer <access_token>`. Public registration creates `citizen` accounts only.
+All endpoints are mounted at both `/` and `/api` (used by Vite dev proxy and Vercel Services). Protected endpoints require `Authorization: Bearer <access_token>`. Public registration creates `user` accounts only.
 
 ## Auth & Users
-- `POST /auth/register` — Create `citizen` account (rate-limited, Indian phone validation, `en|hi|te`)
-- `POST /auth/login` — Obtain access + refresh JWTs
-- `POST /auth/refresh` — Rotate access + refresh JWTs
-- `GET /me` — Current authenticated user profile
-- `GET /admin/users`, `POST /admin/users` — List/provision users (Admin/Command)
+- `POST /api/auth/register` — Create `user` account (rate-limited, optional Indian phone validation, `en|hi|te`)
+- `POST /api/auth/login` — Obtain access + refresh JWTs (case/whitespace-trimmed email)
+- `POST /api/auth/refresh` — Rotate access + refresh JWTs
+- `GET /api/me` — Current authenticated user profile
+- `GET /api/admin/users`, `POST /api/admin/users` — List/provision `admin` or `user` accounts (`admin` only)
 
 ## SOS & Triage
-- `POST /sos` — Submit citizen/volunteer SOS with 112 disclaimer
-- `GET /sos/mine` — Citizen's own SOS requests + linked mission summaries
-- `GET /sos?mode=live|simulation` — List SOS requests (Command/NGO/Hospital)
-- `GET /sos/{id}` — SOS detail + uploaded photos (owner or Command/NGO/Hospital)
-- `POST /sos/{id}/photo`, `GET /sos/{id}/photo/{pid}` — Magic-byte validated image attachment (≤2 MB)
-- `POST /sos/{id}/cancel` — Cancel `RECEIVED`/`TRIAGED` SOS
-- `POST /sos/{id}/orchestrate` — Run 5-agent swarm (`sos_triage`, `disaster_intel`, `demand_prediction`, `resource_discovery`, `fair_allocation`)
+- `POST /api/sos` — Submit help request (`category`, `description`, `lat`, `lon`, `people`, `medical`, `vulnerable`, `isolated`) with 112 disclaimer
+- `GET /api/sos/mine` — Current user's SOS requests + linked delivery summaries
+- `GET /api/sos?mode=live|simulation` — List SOS requests (`admin`)
+- `GET /api/sos/{id}` — SOS detail + uploaded photos (owner or `admin`)
+- `POST /api/sos/{id}/photo`, `GET /api/sos/{id}/photo/{pid}` — Magic-byte validated image attachment (≤2 MB)
+- `POST /api/sos/{id}/cancel` — Cancel `RECEIVED`/`TRIAGED` SOS
+- `POST /api/sos/{id}/orchestrate` — Run advisory triage & supply planning agents
 
 ## Inventory, Fleet, Map & Hazards
-- `POST /inventory`, `GET /inventory`, `PATCH /inventory/{id}/quantity`, `GET /inventory/{id}/history`, `POST /inventory/{id}/verify`, `GET /inventory/nearest/search`
-- `POST /vehicles`, `GET /vehicles`
-- `POST /closures`, `GET /closures`
-- `GET /hazards`, `POST /hazards` — Operator-drawn polygon hazard zones (`source="manual"`)
-- `GET /map/layers?mode=live|simulation` — Unified map layers with `source` and `last_updated` (consented `responders` returned for `command`/`admin` only)
-- `GET /weather?lat=&lon=` — External weather observation (`NOT_CONFIGURED` if no API key)
+- `POST /api/inventory`, `GET /api/inventory`, `PATCH /api/inventory/{id}`, `DELETE /api/inventory/{id}`, `PATCH /api/inventory/{id}/quantity`, `GET /api/inventory/{id}/history`, `POST /api/inventory/{id}/verify`, `POST /api/inventory/{id}/reject`, `GET /api/inventory/nearest/search`
+- `POST /api/vehicles`, `GET /api/vehicles`
+- `POST /api/closures`, `GET /api/closures`
+- `GET /api/hazards`, `POST /api/hazards` — Operator-drawn polygon hazard zones (`source="manual"`)
+- `GET /api/map/layers?mode=live|simulation` — Unified map layers with `source` and `last_updated` (consented `responders` returned for `admin` only)
+- `GET /api/weather?lat=&lon=` — 120s-cached external weather observation (`NOT_CONFIGURED` if no API key)
 
 ## Allocations, Missions & Team Chat
-- `GET /allocations?mode=&status=`
-- `POST /allocations/{id}/approve` — Atomic SQL `UPDATE` stock reservation
-- `POST /allocations/{id}/reject`
-- `POST /allocations/{id}/dispatch` — Runs `FleetCoordination` + `RouteIntelligence`, creates Mission
-- `GET /missions?mode=`, `GET /missions/{id}`
-- `POST /missions/{id}/transition` — `ACCEPTED → IN_TRANSIT → ARRIVED` (responder) or `CANCELLED`/`FAILED` (command)
-- `POST /missions/{id}/evidence`, `GET /missions/{id}/evidence`, `GET /evidence/{eid}/file`
-- `POST /missions/{id}/verify`, `POST /missions/{id}/complete`
-- `GET /missions/{id}/messages`, `POST /missions/{id}/messages`
+- `GET /api/allocations?mode=&status=`
+- `POST /api/allocations/{id}/approve` — Atomic SQL `UPDATE` stock reservation
+- `POST /api/allocations/{id}/reject`
+- `GET /api/allocations/{id}/suggest`, `POST /api/allocations/{id}/dispatch` — Suggests & creates Delivery Task
+- `GET /api/missions?mode=`, `GET /api/missions/{id}`
+- `POST /api/missions/{id}/transition` — `ACCEPTED → IN_TRANSIT → ARRIVED` (assigned user) or `CANCELLED`/`FAILED` (`admin`)
+- `POST /api/missions/{id}/evidence`, `GET /api/missions/{id}/evidence`, `GET /api/evidence/{eid}/file`
+- `POST /api/missions/{id}/verify`, `POST /api/missions/{id}/complete`
+- `GET /api/missions/{id}/messages`, `POST /api/missions/{id}/messages` — Delivery Team Chat
 
 ## Guardian Safety & Responder Profiles
-- `POST /guardian/consent` — Per-mission opt-in/revoke
-- `POST /guardian/location` — GPS ping + battery % (requires active consent + active mission)
-- `POST /guardian/checkin` — `OK` or `HELP`
-- `POST /guardian/sos` — Escalate responder emergency SOS to command
-- `GET /guardian/responders` — Active consented responder locations (`LIVE`/`STALE`/`SIMULATED`)
-- `POST /guardian/scan` — Raises `missed_checkin` and `connectivity_loss` verification alerts
-- `GET/PUT /responders/me/profile`, `GET /responders`, `POST /responders/{uid}/verify`
+- `POST /api/guardian/consent` — Per-task GPS opt-in/revoke
+- `POST /api/guardian/location` — GPS ping + battery % (requires active consent + active mission)
+- `POST /api/guardian/checkin` — `OK` or `HELP`
+- `POST /api/guardian/sos` — Escalate emergency SOS to admin
+- `GET /api/guardian/responders` — Active consented locations (`LIVE`/`STALE`/`SIMULATED`)
+- `POST /api/guardian/scan` — Raises `missed_checkin` and `connectivity_loss` alerts
+- `GET/PUT /api/responders/me/profile`, `GET /api/responders`, `POST /api/responders/{uid}/verify`
 
 ## Chatbot (SSE)
-- `POST /chat` — Server-Sent Events stream (`meta`, `tool`, `token`, `done`) using read-only role-scoped tools or deterministic `(basic mode)` fallback
-- `GET /chat/history`, `DELETE /chat/history`
+- `POST /api/chat` — Server-Sent Events stream (`meta`, `tool`, `token`, `done`) using read-only role-scoped tools or deterministic `(Basic mode)` fallback
+- `GET /api/chat/history`, `DELETE /api/chat/history`
 
 ## Digital Twin, Audit, Notifications & Realtime
-- `POST /simulation/start|step|pause|resume|reset`, `GET /simulation/log`
-- `GET /dashboard?mode=live|simulation`, `GET /agents/tasks`
-- `GET /audit`, `GET /audit/verify`
-- `GET /notifications`, `POST /notifications/{id}/read`
-- `GET /events?since=`, `WS /ws?token=`, `GET /health`
+- `POST /api/simulation/start|step|pause|resume|reset`, `GET /api/simulation/log`
+- `GET /api/dashboard?mode=live|simulation`, `GET /api/agents/tasks`
+- `GET /api/audit`, `GET /api/audit/verify`
+- `GET /api/notifications`, `POST /api/notifications/{id}/read`
+- `GET /api/events?since=`, `WS /api/ws?token=`, `GET /api/health`

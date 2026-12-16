@@ -4,7 +4,7 @@ Managed by SQLAlchemy ORM (`backend/app/models.py`) and Alembic migrations (`bac
 
 | Table | Purpose | Key Constraints / Notes |
 |---|---|---|
-| `users` | Accounts across 9 RBAC roles | Unique `email`, PBKDF2 `pw_hash`, `lang` (`en`/`hi`/`te`), `is_simulated` |
+| `users` | Two-role accounts (`admin`, `user`) | Unique `email`, PBKDF2 `pw_hash`, `lang` (`en`/`hi`/`te`), `is_simulated` |
 | `responder_profiles` | Skills, organization, verification flag | Unique `user_id` FK → `users.id` |
 | `sos` | Citizen/volunteer & simulated requests | `priority_score`, `priority_label`, `triage` JSON, `is_simulated` |
 | `sos_photos` | Optional SOS photo uploads | `sha256`, magic-byte validated PNG/JPEG/WebP |

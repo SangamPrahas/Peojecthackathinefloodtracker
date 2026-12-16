@@ -17,4 +17,4 @@ Agents are **read-only**: they receive a `ToolBox` limited to their allow-list (
 - Streams SSE events over `POST /chat`.
 - When `ANTHROPIC_API_KEY` is configured, executes an Anthropic Claude tool-use loop with 6 strictly read-only, role-scoped tools (`get_my_sos_status`, `explain_priority`, `search_nearest_resources`, `dashboard_summary`, `list_open_missions`, `explain_allocation`).
 - RBAC and ownership checks are enforced in Python inside `execute_tool`, never in prompts. Every tool invocation is logged to the hash-chained `Audit` table.
-- When `ANTHROPIC_API_KEY` is unset, falls back to a deterministic rule-based bot and marks replies `(basic mode)`.
+- When `ANTHROPIC_API_KEY` is unset, falls back to a deterministic rule-based bot and marks replies `(Basic mode)`.
