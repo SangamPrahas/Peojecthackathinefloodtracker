@@ -1,7 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import L from "leaflet";
 import { Crosshair, Layers, LocateFixed, Navigation, ShieldAlert, X } from "lucide-react";
-import { GOOGLE_MAPS_KEY, GoogleMapPane } from "./GoogleMapPane";
+
+const GOOGLE_MAPS_KEY = (
+  ((import.meta as { env?: Record<string, string> }).env?.VITE_GOOGLE_MAPS_API_KEY) || ""
+).trim();
+const GoogleMapPane = lazy(() =>
+  import("./GoogleMapPane").then((mod) => ({ default: mod.GoogleMapPane }))
+);
 import type {
   ClosureItem,
   GuardianResponder,
@@ -89,7 +95,7 @@ function sosColor(s: SosItem): string {
   }
 }
 
-export function TacticalMap({
+export const TacticalMap = memo(function TacticalMap({
   sosItems = [],
   inventoryItems = [],
   vehicles = [],
@@ -114,6 +120,7 @@ export function TacticalMap({
   const mapRef = useRef<L.Map | null>(null);
   const tileRef = useRef<L.TileLayer | null>(null);
   const layersRef = useRef<L.LayerGroup | null>(null);
+  const layerSigRef = useRef<string>("");
   const onPickRef = useRef(onPickLocation);
   const onSelectSosRef = useRef(onSelectSos);
 
@@ -215,6 +222,7 @@ export function TacticalMap({
       mapRef.current = null;
       tileRef.current = null;
       layersRef.current = null;
+      layerSigRef.current = "";
     };
   }, [mapEngine]);
 
@@ -232,11 +240,28 @@ export function TacticalMap({
     }).addTo(map);
   }, [tileStyle]);
 
-  // Redraw vector layers on live data changes without resetting pan/zoom
+  // Redraw vector layers ONLY when underlying geometry/filters actually changed
   useEffect(() => {
     const map = mapRef.current;
     const group = layersRef.current;
     if (!map || !group) return;
+    const sig = JSON.stringify({
+      s: sosItems.map((x) => [x.id, x.status, x.priority_label, x.lat, x.lon, x.updated_at]),
+      i: inventoryItems.map((x) => [x.id, x.available, x.verified, x.lat, x.lon]),
+      v: vehicles.map((x) => [x.id, x.available, x.lat, x.lon]),
+      c: closures.map((x) => [x.id, x.lat, x.lon, x.radius_km]),
+      h: hazards.map((x) => [x.id, x.name, x.polygon?.length ?? 0]),
+      r: responders.map((x) => [x.mission_id, x.freshness, x.location?.lat, x.location?.lon, x.location?.age_s]),
+      m: missions.map((x) => [x.id, x.status, x.route?.polyline?.length ?? 0]),
+      a: activeTargetId,
+      p: pickLocation,
+      l: layers,
+      q: search,
+      u: urgentOnly,
+      e: mapEngine,
+    });
+    if (sig === layerSigRef.current) return;
+    layerSigRef.current = sig;
     group.clearLayers();
     const q = search.trim().toLowerCase();
 
@@ -644,29 +669,37 @@ export function TacticalMap({
       <div className="relative">
 
         {mapEngine === "google" && GOOGLE_MAPS_KEY ? (
-          <GoogleMapPane
-            center={center}
-            zoom={zoom}
-            heightClass={heightClass}
-            mapType={tileStyle}
-            showTraffic={showTraffic}
-            sosItems={sosItems}
-            inventoryItems={inventoryItems}
-            vehicles={vehicles}
-            closures={closures}
-            hazards={hazards}
-            responders={responders}
-            missions={missions}
-            activeTargetId={activeTargetId}
-            pickLocation={pickLocation}
-            onPickLocation={onPickLocation}
-            onSelectSos={onSelectSos}
-            focusTrigger={focusTrigger}
-            onAuthError={(msg) => {
-              setMapEngine("osm");
-              setGoogleNotice(msg);
-            }}
-          />
+          <Suspense
+            fallback={
+              <div className={`w-full ${heightClass} flex items-center justify-center text-xs text-slate-400`}>
+                Loading Google HD map...
+              </div>
+            }
+          >
+            <GoogleMapPane
+              center={center}
+              zoom={zoom}
+              heightClass={heightClass}
+              mapType={tileStyle}
+              showTraffic={showTraffic}
+              sosItems={sosItems}
+              inventoryItems={inventoryItems}
+              vehicles={vehicles}
+              closures={closures}
+              hazards={hazards}
+              responders={responders}
+              missions={missions}
+              activeTargetId={activeTargetId}
+              pickLocation={pickLocation}
+              onPickLocation={onPickLocation}
+              onSelectSos={onSelectSos}
+              focusTrigger={focusTrigger}
+              onAuthError={(msg) => {
+                setMapEngine("osm");
+                setGoogleNotice(msg);
+              }}
+            />
+          </Suspense>
         ) : (
           <div ref={containerRef} className={`w-full ${heightClass}`} />
         )}
@@ -787,4 +820,4 @@ export function TacticalMap({
       )}
     </div>
   );
-}
+});

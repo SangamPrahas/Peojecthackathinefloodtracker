@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { MessageSquare, Send } from "lucide-react";
 import { api } from "../api";
 import { formatAge } from "../i18n";
@@ -10,7 +10,7 @@ interface MissionMessagesProps {
   onToast: (msg: string, kind?: "ok" | "err") => void;
 }
 
-export function MissionMessages({ missionId, refreshSignal, onToast }: MissionMessagesProps) {
+export const MissionMessages = memo(function MissionMessages({ missionId, refreshSignal, onToast }: MissionMessagesProps) {
   const [msgs, setMsgs] = useState<MissionMessageRow[]>([]);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
@@ -96,4 +96,4 @@ export function MissionMessages({ missionId, refreshSignal, onToast }: MissionMe
       </form>
     </div>
   );
-}
+});

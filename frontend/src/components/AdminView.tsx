@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -115,6 +115,65 @@ export function AdminView({
   const [liveSync, setLiveSync] = useState(true);
   const [lastSyncedAt, setLastSyncedAt] = useState(() => new Date());
   const inFlightRef = useRef(false);
+  const lastEvtIdRef = useRef(0);
+  const prevSnapRef = useRef("");
+
+  const handleOverviewSelectSos = useCallback(
+    (s: SosItem) => {
+      setSelectedReq(s);
+      onChangeTab("requests");
+    },
+    [onChangeTab]
+  );
+
+  const stockChartData = useMemo(() => {
+    const byCat: Record<string, { name: string; available: number; reserved: number }> = {};
+    for (const s of supplies) {
+      const key = s.category.toUpperCase();
+      if (!byCat[key]) byCat[key] = { name: key, available: 0, reserved: 0 };
+      byCat[key].available += Number(s.available || 0);
+      byCat[key].reserved += Number(s.reserved || 0);
+    }
+    const list = Object.values(byCat);
+    if (list.length > 0) return list;
+    return Object.entries(dash?.available_stock ?? {}).map(([k, v]) => ({
+      name: k.toUpperCase(),
+      available: Number(v || 0),
+      reserved: 0,
+    }));
+  }, [supplies, dash?.available_stock]);
+
+  const deliveryBreakdown = useMemo(
+    () => [
+      {
+        name: "Assigned",
+        value: missions.filter((m) => ["ASSIGNED", "ACCEPTED"].includes(m.status)).length,
+        color: "#2563eb",
+      },
+      {
+        name: "In Transit",
+        value: missions.filter((m) => ["IN_TRANSIT", "ARRIVED"].includes(m.status)).length,
+        color: "#0d9488",
+      },
+      {
+        name: "Completed",
+        value: missions.filter((m) => ["VERIFIED", "COMPLETED"].includes(m.status)).length,
+        color: "#10b981",
+      },
+    ],
+    [missions]
+  );
+  const nonZeroDelivery = useMemo(
+    () => deliveryBreakdown.filter((d) => d.value > 0),
+    [deliveryBreakdown]
+  );
+  const recentFeedReqs = useMemo(
+    () =>
+      [...requests]
+        .sort((a, b) => (b.priority_score ?? 0) - (a.priority_score ?? 0) || b.id - a.id)
+        .slice(0, 5),
+    [requests]
+  );
 
   // Requests filters & detail drawer
   const [fStatus, setFStatus] = useState("ALL");
@@ -183,25 +242,31 @@ export function AdminView({
 
   const load = async () => {
     try {
-      const [d, layers, al, mi, hz, wx] = await Promise.all([
+      const [d, layers, al, mi, hz, wx, evts] = await Promise.all([
         api.dashboard(mode),
         api.mapLayers(mode),
         api.listAllocations(mode),
         api.listMissions(mode),
         api.listHazards(mode).catch(() => [] as HazardZoneItem[]),
         api.weather().catch(() => null),
+        api.pollEvents(lastEvtIdRef.current).catch(() => []),
       ]);
-      setDash(d);
-      setRequests(layers.sos);
-      setSupplies(layers.inventory);
-      setVehicles(layers.vehicles);
-      setClosures(layers.closures);
-      setResponders(layers.responders);
-      setAllocs(al);
-      setMissions(mi);
-      setHazards(hz);
+      if (evts.length > 0) lastEvtIdRef.current = evts[evts.length - 1].id;
+      const snap = JSON.stringify([d, layers, al, mi, hz]);
+      if (snap !== prevSnapRef.current) {
+        prevSnapRef.current = snap;
+        setDash(d);
+        setRequests(layers.sos);
+        setSupplies(layers.inventory);
+        setVehicles(layers.vehicles);
+        setClosures(layers.closures);
+        setResponders(layers.responders);
+        setAllocs(al);
+        setMissions(mi);
+        setHazards(hz);
+        setLastSyncedAt(new Date());
+      }
       setWeather(wx);
-      setLastSyncedAt(new Date());
 
       if (tab === "overview") {
         const [au, av, at] = await Promise.all([
@@ -245,13 +310,21 @@ export function AdminView({
     void load();
   }, [refreshSignal, mode, tab]);
 
-  // Real 1-second live telemetry loop (runs cleanly without UI flicker)
+  // Event-driven 1s live check: skips heavy reloads on Settings or when nothing changed
   useEffect(() => {
-    if (!liveSync) return;
+    if (!liveSync || tab === "settings") return;
+    let tick = 0;
     const id = window.setInterval(async () => {
       if (inFlightRef.current || document.visibilityState !== "visible") return;
       inFlightRef.current = true;
+      tick += 1;
       try {
+        const evts = await api.pollEvents(lastEvtIdRef.current).catch(() => []);
+        if (evts.length > 0) {
+          lastEvtIdRef.current = evts[evts.length - 1].id;
+        } else if (tick % 5 !== 0) {
+          return;
+        }
         const [d, layers, al, mi, hz] = await Promise.all([
           api.dashboard(mode),
           api.mapLayers(mode),
@@ -259,6 +332,9 @@ export function AdminView({
           api.listMissions(mode),
           api.listHazards(mode).catch(() => [] as HazardZoneItem[]),
         ]);
+        const snap = JSON.stringify([d, layers, al, mi, hz]);
+        if (snap === prevSnapRef.current) return;
+        prevSnapRef.current = snap;
         setDash(d);
         setRequests(layers.sos);
         setSupplies(layers.inventory);
@@ -276,7 +352,7 @@ export function AdminView({
       }
     }, 1000);
     return () => window.clearInterval(id);
-  }, [liveSync, mode]);
+  }, [liveSync, mode, tab]);
 
   useEffect(() => {
     return () => {
@@ -436,45 +512,6 @@ export function AdminView({
   const availVehicles = vehicles.filter((v) => v.available).length;
   const pendingApprovalCount = pendingAllocs.length + pendingSupplies.length;
 
-  const stockChartData = (() => {
-    const byCat: Record<string, { name: string; available: number; reserved: number }> = {};
-    for (const s of supplies) {
-      const key = s.category.toUpperCase();
-      if (!byCat[key]) byCat[key] = { name: key, available: 0, reserved: 0 };
-      byCat[key].available += Number(s.available || 0);
-      byCat[key].reserved += Number(s.reserved || 0);
-    }
-    const list = Object.values(byCat);
-    if (list.length > 0) return list;
-    return Object.entries(dash?.available_stock ?? {}).map(([k, v]) => ({
-      name: k.toUpperCase(),
-      available: Number(v || 0),
-      reserved: 0,
-    }));
-  })();
-
-  const deliveryBreakdown = [
-    {
-      name: "Assigned",
-      value: missions.filter((m) => ["ASSIGNED", "ACCEPTED"].includes(m.status)).length,
-      color: "#2563eb",
-    },
-    {
-      name: "In Transit",
-      value: missions.filter((m) => ["IN_TRANSIT", "ARRIVED"].includes(m.status)).length,
-      color: "#0d9488",
-    },
-    {
-      name: "Completed",
-      value: missions.filter((m) => ["VERIFIED", "COMPLETED"].includes(m.status)).length,
-      color: "#10b981",
-    },
-  ];
-  const nonZeroDelivery = deliveryBreakdown.filter((d) => d.value > 0);
-  const recentFeedReqs = [...requests]
-    .sort((a, b) => (b.priority_score ?? 0) - (a.priority_score ?? 0) || b.id - a.id)
-    .slice(0, 5);
-
   return (
     <div className="space-y-5">
       {/* OVERVIEW TAB */}
@@ -526,8 +563,10 @@ export function AdminView({
               {weather && (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-300">
                   <Thermometer className="w-3.5 h-3.5 text-teal-300" />
-                  {weather.configured
-                    ? `${weather.summary ?? "Live weather"}${weather.temp_c != null ? ` · ${weather.temp_c}°C` : ""}`
+                  {weather.status === "OK" && weather.summary
+                    ? `${weather.summary.condition ?? "Live weather"}${
+                        weather.summary.temp_c != null ? ` · ${weather.summary.temp_c}°C` : ""
+                      }`
                     : "Weather: Not configured"}
                 </span>
               )}
@@ -695,10 +734,7 @@ export function AdminView({
                 showLegend={false}
                 showTargetAlerts={true}
                 liveTickText={liveSync ? `LIVE · ${lastSyncedAt.toLocaleTimeString()}` : "PAUSED"}
-                onSelectSos={(s) => {
-                  setSelectedReq(s);
-                  onChangeTab("requests");
-                }}
+                onSelectSos={handleOverviewSelectSos}
               />
             </div>
 

@@ -2,7 +2,11 @@
 Returns NOT_CONFIGURED unless WEATHER_API_KEY is set. Forecasts are never treated as confirmed alerts.
 """
 import os
+import time
 from datetime import datetime, timezone
+
+_WEATHER_CACHE: dict[tuple[float, float], tuple[float, dict]] = {}
+_CACHE_TTL_S = 120.0
 
 
 def get_weather(lat: float, lon: float) -> dict:
@@ -20,6 +24,10 @@ def get_weather(lat: float, lon: float) -> dict:
             "summary": None,
             "note": "No weather/IMD/CWC API key configured. Forecasts are never treated as confirmed alerts.",
         }
+    ck = (round(lat, 2), round(lon, 2))
+    cached = _WEATHER_CACHE.get(ck)
+    if cached and (time.monotonic() - cached[0]) < _CACHE_TTL_S:
+        return cached[1]
     try:
         import httpx
 
@@ -36,7 +44,7 @@ def get_weather(lat: float, lon: float) -> dict:
             if dt_unix
             else retrieved_at
         )
-        return {
+        out = {
             "provider": provider,
             "status": "OK",
             "observed_at": observed_at,
@@ -51,6 +59,8 @@ def get_weather(lat: float, lon: float) -> dict:
             },
             "note": "External weather observation (advisory only; forecasts are never confirmed alerts).",
         }
+        _WEATHER_CACHE[ck] = (time.monotonic(), out)
+        return out
     except Exception as exc:
         return {
             "provider": provider,

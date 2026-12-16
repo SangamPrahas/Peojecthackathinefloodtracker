@@ -327,16 +327,17 @@ export interface MissionMessageRow {
 }
 
 export interface WeatherInfo {
-  configured: boolean;
-  provider?: string;
-  status?: string;
-  summary?: string;
-  temp_c?: number;
-  rain_mm?: number;
-  wind_kph?: number;
-  observed_at?: string;
+  provider: string | null;
+  status: string;
+  summary: {
+    condition?: string;
+    temp_c?: number;
+    wind_mps?: number;
+    rain_1h_mm?: number;
+  } | null;
+  observed_at?: string | null;
   retrieved_at?: string;
-  advisory?: string;
+  note?: string;
 }
 
 export interface ResponderProfileInfo {

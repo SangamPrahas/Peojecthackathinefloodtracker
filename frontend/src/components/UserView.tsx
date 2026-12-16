@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -111,29 +111,44 @@ export function UserView({
   const [liveSync, setLiveSync] = useState(true);
   const [lastSyncedAt, setLastSyncedAt] = useState(() => new Date());
   const inFlightRef = useRef(false);
+  const lastEvtIdRef = useRef(0);
+  const prevSnapRef = useRef("");
+
+  const pickLoc = useMemo(() => ({ lat, lon }), [lat, lon]);
+  const mapCenter = useMemo<[number, number]>(() => [lat, lon], [lat, lon]);
+  const handlePickMap = useCallback((la: number, lo: number) => {
+    setLat(la);
+    setLon(lo);
+  }, []);
 
   const load = async () => {
     try {
-      const [r, s, m, layers, wx, prof] = await Promise.all([
+      const [r, s, m, layers, wx, prof, evts] = await Promise.all([
         api.mySos(),
         api.listInventory("live"),
         api.listMissions("live"),
         api.mapLayers("live").catch(() => null),
         api.weather(lat, lon).catch(() => null),
         api.myProfile().catch(() => null),
+        api.pollEvents(lastEvtIdRef.current).catch(() => []),
       ]);
-      setRequests(r);
-      setSupplies(s);
-      setRegionalSupplies(layers ? layers.inventory : s);
-      setTasks(m);
+      if (evts.length > 0) lastEvtIdRef.current = evts[evts.length - 1].id;
+      const snap = JSON.stringify([r, s, layers?.inventory ?? null, m]);
+      if (snap !== prevSnapRef.current) {
+        prevSnapRef.current = snap;
+        setRequests(r);
+        setSupplies(s);
+        setRegionalSupplies(layers ? layers.inventory : s);
+        setTasks(m);
+        onTasksChange(m.length > 0);
+        setLastSyncedAt(new Date());
+      }
       setWeather(wx);
       if (prof) {
         setMyProfile(prof);
         setSkillsInput((prof.skills || []).join(", "));
         setOrgInput(prof.org || "");
       }
-      onTasksChange(m.length > 0);
-      setLastSyncedAt(new Date());
     } catch (e) {
       onToast(e instanceof Error ? e.message : "Could not load your data", "err");
     } finally {
@@ -145,19 +160,30 @@ export function UserView({
     void load();
   }, [refreshSignal]);
 
-  // Real 1-second live telemetry loop (skips if tab hidden or previous fetch active)
+  // Event-driven 1s live check: zero DB hits & zero re-renders unless data changed
   useEffect(() => {
     if (!liveSync) return;
+    let tick = 0;
     const id = window.setInterval(async () => {
       if (inFlightRef.current || document.visibilityState !== "visible") return;
       inFlightRef.current = true;
+      tick += 1;
       try {
+        const evts = await api.pollEvents(lastEvtIdRef.current).catch(() => []);
+        if (evts.length > 0) {
+          lastEvtIdRef.current = evts[evts.length - 1].id;
+        } else if (tick % 5 !== 0) {
+          return;
+        }
         const [r, s, m, layers] = await Promise.all([
           api.mySos(),
           api.listInventory("live"),
           api.listMissions("live"),
           api.mapLayers("live").catch(() => null),
         ]);
+        const snap = JSON.stringify([r, s, layers?.inventory ?? null, m]);
+        if (snap === prevSnapRef.current) return;
+        prevSnapRef.current = snap;
         setRequests(r);
         setSupplies(s);
         setRegionalSupplies(layers ? layers.inventory : s);
@@ -571,25 +597,24 @@ export function UserView({
                 <div className="rounded-lg border border-slate-800 bg-slate-950 px-3 py-1.5 text-[11px] flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-slate-300">
                     <Thermometer className="w-3.5 h-3.5 text-teal-300" />
-                    {weather.configured
-                      ? `${weather.summary ?? "Live conditions"}${weather.temp_c != null ? ` · ${weather.temp_c}°C` : ""}`
+                    {weather.status === "OK" && weather.summary
+                      ? `${weather.summary.condition ?? "Live conditions"}${
+                          weather.summary.temp_c != null ? ` · ${weather.summary.temp_c}°C` : ""
+                        }`
                       : "Weather feed: Not configured"}
                   </span>
                   <span className="font-mono text-[10px] text-slate-400">
-                    {weather.configured ? weather.provider ?? "live" : "NOT_CONFIGURED"}
+                    {weather.status === "OK" ? weather.provider ?? "live" : weather.status}
                   </span>
                 </div>
               )}
 
               <TacticalMap
-                pickLocation={{ lat, lon }}
-                onPickLocation={(la, lo) => {
-                  setLat(la);
-                  setLon(lo);
-                }}
+                pickLocation={pickLoc}
+                onPickLocation={handlePickMap}
                 sosItems={requests}
                 inventoryItems={verifiedSupplies}
-                center={[lat, lon]}
+                center={mapCenter}
                 zoom={11}
                 heightClass="h-72"
                 showControls={true}

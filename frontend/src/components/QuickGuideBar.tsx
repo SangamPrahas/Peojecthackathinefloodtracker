@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import { ChevronRight, Compass, HelpCircle, Radio, X } from "lucide-react";
 
 export interface GuideStep {
@@ -16,7 +16,7 @@ interface QuickGuideBarProps {
   lastSyncedAt: Date;
 }
 
-export function QuickGuideBar({
+export const QuickGuideBar = memo(function QuickGuideBar({
   role,
   steps,
   liveSync,
@@ -97,4 +97,4 @@ export function QuickGuideBar({
       )}
     </div>
   );
-}
+});
